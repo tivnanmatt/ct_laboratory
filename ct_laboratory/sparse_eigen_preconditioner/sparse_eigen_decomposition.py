@@ -58,6 +58,9 @@ class SparseEigenDecomposition(nn.Module):
     dtype, device : torch dtype / device
         Working precision and placement of the stored basis.  Defaults follow the
         projector (``projector.M``) when available, else float32 / CPU.
+        A complex dtype (``torch.complex64``) solves a complex HERMITIAN operator
+        (pass it as ``gram``): the eigenvectors ``v`` are complex, the eigenvalues
+        and ``s`` stay real.  All three solvers support it.
 
     Buffers (populated by :meth:`compute_weights`, restored by load)
     ---------------------------------------------------------------
@@ -98,10 +101,11 @@ class SparseEigenDecomposition(nn.Module):
 
         self.volume_shape = tuple(volume_shape) if volume_shape is not None else None
         self.dtype = dtype or torch.float32
+        self.real_dtype = torch.empty(0, dtype=self.dtype).real.dtype      # dtype of the eigenvalues (float32 for complex64)
         self.device_ = device or torch.device("cpu")
 
         # ---- placeholder buffers (resized on compute / load) -----------------
-        self.register_buffer("s", torch.zeros(0, dtype=self.dtype))
+        self.register_buffer("s", torch.zeros(0, dtype=self.real_dtype))
         self.register_buffer("v", torch.zeros(0, 0, dtype=self.dtype))
         self.register_buffer("p", torch.zeros(0, dtype=self.dtype))
 
@@ -160,8 +164,8 @@ class SparseEigenDecomposition(nn.Module):
             Z = gram(Q, use_tqdm=False)
             Q, _ = torch.linalg.qr(Z)
             # cheap convergence proxy: Ritz values on the current subspace
-            T = Q.t() @ gram(Q, use_tqdm=False)
-            T = 0.5 * (T + T.t())
+            T = Q.mH @ gram(Q, use_tqdm=False)                  # mH: conjugate transpose (= .t() for real)
+            T = 0.5 * (T + T.mH)
             ritz = torch.linalg.eigvalsh(T)
             if prev is not None:
                 rel = (ritz - prev).abs().max() / (prev.abs().max() + 1e-30)
@@ -174,12 +178,12 @@ class SparseEigenDecomposition(nn.Module):
 
         # final Rayleigh-Ritz projection
         GQ = gram(Q, use_tqdm=False)
-        T = Q.t() @ GQ
-        T = 0.5 * (T + T.t())
+        T = Q.mH @ GQ
+        T = 0.5 * (T + T.mH)
         evals, W = torch.linalg.eigh(T)         # ascending
         idx = torch.argsort(evals, descending=True)[:k]
         s2 = torch.clamp(evals[idx], min=0.0)
-        V = Q @ W[:, idx]
+        V = Q @ W[:, idx].to(Q.dtype)
         return s2, V
 
     def _solve_eigsh(self, gram, N, k, tol=1e-3, maxiter=5000, seed=42,
@@ -198,6 +202,7 @@ class SparseEigenDecomposition(nn.Module):
 
         vshape = self.volume_shape
         dev, dt = self.device_, self.dtype
+        npdt = np.complex64 if dt.is_complex else np.float32            # ARPACK: ssaupd (real symmetric) / znaupd (complex Hermitian)
         counter = {"n": 0}
         expected = max(1, int(3.05 * k))
 
@@ -208,16 +213,18 @@ class SparseEigenDecomposition(nn.Module):
                 gx = self._apply_gram(xt.reshape(-1))
             if verbose and (counter["n"] == 1 or counter["n"] % 25 == 0):
                 print(f"  [eigsh] matvec {counter['n']}/~{expected}", flush=True)
-            return gx.detach().to("cpu", torch.float32).numpy()
+            return gx.detach().to("cpu", torch.complex64 if dt.is_complex else torch.float32).numpy()
 
-        op = LinearOperator((N, N), matvec=matvec, dtype=np.float32)
+        op = LinearOperator((N, N), matvec=matvec, dtype=npdt)
         rng = np.random.default_rng(int(seed) if seed is not None else None)
         v0 = rng.standard_normal(N).astype(np.float32)
+        if dt.is_complex:
+            v0 = (v0 + 1j * rng.standard_normal(N).astype(np.float32)).astype(np.complex64)
         ncv = ncv if ncv is not None else min(N - 1, max(20, 2 * k + 1))
         s2_np, V_np = eigsh(op, k=k, which="LM", ncv=ncv, v0=v0,
                             tol=tol, maxiter=maxiter)
         order = np.argsort(s2_np)[::-1]
-        s2 = torch.as_tensor(np.clip(s2_np[order], 0.0, None).copy(), dtype=dt, device=dev)
+        s2 = torch.as_tensor(np.clip(s2_np[order].real, 0.0, None).copy(), dtype=self.real_dtype, device=dev)
         V = torch.as_tensor(V_np[:, order].copy(), dtype=dt, device=dev)
         if verbose:
             print(f"  [eigsh] done in {counter['n']} matvecs", flush=True)
@@ -262,7 +269,7 @@ class SparseEigenDecomposition(nn.Module):
             print(f"[SparseEigenDecomposition] method={method}  N={N}  k={k}")
         s2, V = solver(self, gram, N, k, verbose=verbose, use_tqdm=use_tqdm, **kwargs)
 
-        s = torch.sqrt(torch.clamp(s2, min=0.0)).to(self.dtype)
+        s = torch.sqrt(torch.clamp(s2.real, min=0.0)).to(self.real_dtype)
         V = V.to(self.dtype)
         self.register_buffer("s", s.contiguous())
         self.register_buffer("v", V.contiguous())

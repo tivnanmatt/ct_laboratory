@@ -4,7 +4,8 @@
 The Lanczos basis, its re-orthogonalization and the Rayleigh-Ritz step all stay on the GPU (cupyx's host Ritz solve is
 swapped for ``_gpu_solve_ritz``); the Gram matvec is the
 same torch operator as the ARPACK path, handed between CuPy and torch zero-copy via DLPack.  Same interface and
-outputs as ``eigsh`` (top-k eigenpairs of G = A^T A, descending).
+outputs as ``eigsh`` (top-k eigenpairs of G = A^T A, descending).  A complex working dtype (SparseEigenDecomposition(dtype=
+torch.complex64)) runs the same Lanczos on a complex Hermitian operator: complex basis, real projected matrix and eigenvalues.
 
 Why: with ARPACK (scipy, host) every Lanczos step re-orthogonalizes against the whole basis on the CPU - measured
 ~100 ms per step at N = 131k on a shared 4090 host vs ~1.3 ms on the GPU - which dominated k = 1024 runs.
@@ -56,6 +57,7 @@ def _solve_cupy_eigsh(self, gram, N, k, tol=1e-3, maxiter=5000, seed=42, ncv=Non
     from cupyx.scipy.sparse.linalg import LinearOperator, eigsh
 
     dev, dt = self.device_, self.dtype
+    cdt, tdt = (cp.complex64, torch.complex64) if dt.is_complex else (cp.float32, torch.float32)   # complex Hermitian / real symmetric
     assert dev.type == "cuda", "cupy_eigsh needs the operator on a CUDA device"
     counter = {"n": 0}
     with cp.cuda.Device(dev.index or 0):
@@ -63,19 +65,21 @@ def _solve_cupy_eigsh(self, gram, N, k, tol=1e-3, maxiter=5000, seed=42, ncv=Non
             counter["n"] += 1
             # torch-owned copy of the input and an explicit sync on every device: CuPy and torch use different
             # streams, and the Gram may run on several GPUs (split projector); sharing buffers across them races
-            xt = torch.from_dlpack(cp.ascontiguousarray(x.ravel().astype(cp.float32))).clone()
+            xt = torch.from_dlpack(cp.ascontiguousarray(x.ravel().astype(cdt))).clone()
             cp.cuda.Device(dev.index or 0).synchronize()
             with torch.no_grad():
-                gx = self._apply_gram(xt.to(dt)).detach().float().contiguous()
+                gx = self._apply_gram(xt.to(dt)).detach().to(tdt).contiguous()
             for i in range(torch.cuda.device_count()):
                 torch.cuda.synchronize(i)
             if verbose and (counter["n"] == 1 or counter["n"] % 250 == 0):
                 print(f"  [cupy_eigsh] matvec {counter['n']}", flush=True)
             return cp.from_dlpack(gx).copy()
 
-        op = LinearOperator((N, N), matvec=matvec, dtype=cp.float32)
+        op = LinearOperator((N, N), matvec=matvec, dtype=cdt)
         rs = cp.random.RandomState(int(seed) if seed is not None else None)
         v0 = rs.standard_normal(N, dtype=cp.float32)
+        if dt.is_complex:
+            v0 = (v0 + 1j * rs.standard_normal(N, dtype=cp.float32)).astype(cdt)
         ncv = ncv if ncv is not None else min(N - 1, max(20, 2 * k + 1))
         t0 = time.time()
         gc.collect(); torch.cuda.empty_cache()                                   # hand PyTorch's reserved-but-free blocks to the CuPy pool
@@ -86,7 +90,7 @@ def _solve_cupy_eigsh(self, gram, N, k, tol=1e-3, maxiter=5000, seed=42, ncv=Non
         finally:
             _eig._eigsh_solve_ritz = _host_ritz
         order = cp.argsort(w)[::-1]
-        s2 = torch.from_dlpack(cp.ascontiguousarray(cp.clip(w[order], 0.0, None))).to(dt).clone()
+        s2 = torch.from_dlpack(cp.ascontiguousarray(cp.clip(w[order].real, 0.0, None))).to(self.real_dtype).clone()
         Vt = torch.from_dlpack(cp.ascontiguousarray(V[:, order])).to(dt).clone()
         del w, V, order, v0, op; cp.get_default_memory_pool().free_all_blocks(); cp.get_default_pinned_memory_pool().free_all_blocks()   # release the Lanczos workspace (GBs) back to the device
     if verbose:

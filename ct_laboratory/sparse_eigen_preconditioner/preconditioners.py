@@ -34,6 +34,8 @@ class SparseEigenImagePreconditioner(Preconditioner):
     ----------
     s : (k,) tensor of singular values s_i = sqrt(eigenvalue_i) of A.
     v : (N, k) tensor of image eigenvectors (columns), N = n_x*n_y*n_z.
+        May be complex (a Hermitian operator): P = V (...) V^H + s_min^-1 I, the
+        input is cast to the basis dtype and the output is complex.
     """
 
     def __init__(self, s, v, eps=1e-12):
@@ -47,13 +49,15 @@ class SparseEigenImagePreconditioner(Preconditioner):
 
     def forward(self, x):
         xf = x.reshape(-1)
-        c = torch.mv(self.v.t(), xf) * self.diag_fwd
+        xf = xf.to(self.v.dtype)
+        c = torch.mv(self.v.mH, xf) * self.diag_fwd
         return torch.mv(self.v, c) + self.inv_s_min * xf
 
     def inverse(self, x):
         """P^-1 = V (S - s_min I) V^T + s_min I."""
         xf = x.reshape(-1)
-        c = torch.mv(self.v.t(), xf) * self.diag_inv
+        xf = xf.to(self.v.dtype)
+        c = torch.mv(self.v.mH, xf) * self.diag_inv
         return torch.mv(self.v, c) + self.s_min * xf
 
 
