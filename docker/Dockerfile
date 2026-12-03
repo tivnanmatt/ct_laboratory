@@ -1,0 +1,24 @@
+# ct_laboratory study-pipeline image: NVIDIA CUDA + PyTorch + ct_laboratory (compiled projectors) + CT-CLIP code.
+#   docker build -f docker/Dockerfile -t tivnanmatt/ct-laboratory:pipeline .
+#   docker run --gpus all -e HF_TOKEN=... -v /path/inputs:/app/inputs -v /path/outputs:/app/outputs \
+#          tivnanmatt/ct-laboratory:pipeline ctlab pipeline run /app/configs/ctrate_staticct.yml
+# /app/inputs   shared one-time files (preconditioner, model checkpoint, downloaded cases)  - `ctlab pipeline precompute` fills it
+# /app/outputs  results: <case>/metrics.json, <case>/<arm>/dicom, <case>/<arm>/sinogram.npy, summary/
+FROM pytorch/pytorch:2.9.1-cuda12.8-cudnn9-devel
+ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PYTHONUNBUFFERED=1
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential rsync openssh-client && rm -rf /var/lib/apt/lists/*
+RUN pip install numpy scipy pandas pyyaml nibabel pydicom huggingface_hub lpips einops beartype ema_pytorch accelerate \
+        "transformers>=4.40,<5" "vector-quantize-pytorch==1.1.2" opencv-python-headless ftfy regex tqdm pillow
+# CT-CLIP model code (not pip-installable as used here); the checkpoint is fetched at run time into /app/inputs
+RUN git clone https://github.com/ibrahimethemhamamci/CT-CLIP.git /opt/CT-CLIP && git -C /opt/CT-CLIP checkout a2a155c
+ENV CTCLIP_REPO=/opt/CT-CLIP
+# ct_laboratory: compile the CUDA projectors for RTX 30/40/50-class and RTX PRO 6000 (Blackwell) GPUs
+COPY . /opt/ct_laboratory
+ENV TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0"
+RUN cd /opt/ct_laboratory && pip install -e . && python -c "import ct_laboratory._C"
+# pre-fetch the small public weights (LPIPS AlexNet, text encoder) so runs need the network only for gated CT-RATE files
+RUN python -c "import lpips; lpips.LPIPS(net='alex')" && \
+    python -c "from transformers import BertTokenizer, BertModel; n='microsoft/BiomedVLP-CXR-BERT-specialized'; BertTokenizer.from_pretrained(n, do_lower_case=True); BertModel.from_pretrained(n)"
+RUN mkdir -p /app/inputs /app/outputs /app/configs && cp /opt/ct_laboratory/docker/*.yml /app/configs/
+WORKDIR /app
+CMD ["ctlab", "pipeline", "run", "/app/configs/ctrate_staticct.yml"]

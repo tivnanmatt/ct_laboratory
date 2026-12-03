@@ -99,6 +99,10 @@ def cmd_run(a):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "pipeline":      # study pipeline: ctlab pipeline run|precompute|aggregate config.yml
+        from ..pipeline.core import main as pipeline_main
+        return pipeline_main(argv[1:])
     ap = argparse.ArgumentParser(prog="ctlab", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--store", default=DEFAULT_STORE)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -118,7 +122,7 @@ def main(argv=None):
         n, p_ = cr.split("=", 1); register_code_repo(n, p_)
     if a.cmd == "skills":
         for k, f in sorted(SKILLS.items()):
-            print(f"{k:16} {(f.__doc__ or '').strip().splitlines()[0]}")
+            print(f"{k:16} {((f.__doc__ or '').strip().splitlines() or [''])[0]}")
     elif a.cmd == "assets":
         for x in AssetStore(a.store).find(a.type):
             print(f"{x.id:28} {x.size_bytes/1e6:9.1f} MB  {x.meta.get('kind')}  {x.meta.get('skill', '')} {x.meta.get('created', '')}")

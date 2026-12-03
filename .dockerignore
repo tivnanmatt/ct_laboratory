@@ -1,12 +1,7 @@
 .git
 build
-outputs
-python_examples
-ct_laboratory.egg-info
-ct_laboratory/*.so
-benchmark/output
 **/__pycache__
-*.mp4
-*.pth
-env_notes.txt
-print_code.py
+**/*.so
+*.egg-info
+benchmark
+python_examples/test_outputs

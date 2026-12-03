@@ -1,0 +1,32 @@
+# Virtual clinical trial: CT-RATE chest CT -> static-CT simulation at three doses -> PLS reconstruction -> image quality + CT-CLIP.
+#   ctlab pipeline precompute <this file>     once; fills inputs_dir (shared by every node)
+#   ctlab pipeline run <this file>            all cases below, one worker per GPU; finished cases are skipped
+#   ctlab pipeline aggregate <this file>      statistics over finished cases -> <output.dir>/summary
+study: ctrate_staticct
+inputs_dir: /app/inputs
+output:
+  dir: /app/outputs
+  save: [metrics]                 # any of: metrics, images (DICOM), sinograms
+cases: all                        # "all" (one volume per patient), a list of case IDs, or a text file with one ID per line
+# case_range: [0, 128]            # optional: start, count within the list above
+
+image_dataset:
+  class: ct_laboratory.pipeline.image_datasets.CTRate
+  params: {split: valid, fov_mm: 384, slice_mm: 1.5}
+
+simulator:
+  class: ct_laboratory.pipeline.simulators.StaticCTPoisson
+  params: {n_source: 240, mAs_per_rotation: [16, 4, 1]}
+
+reconstructor:
+  class: ct_laboratory.pipeline.reconstructors.PLSPCG
+  params: {iters: 24, beta: 240.1, preconditioner: zernike}
+
+metrics:
+  - {class: ct_laboratory.pipeline.metrics.RMSE,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.PSNR,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.SSIM,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.LPIPS, params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.CTCLIPZeroShot}
+
+statistics: {bootstrap: 5000, relative_margin: 0.01, absolute_margin: 0.01}
