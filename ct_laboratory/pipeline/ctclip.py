@@ -207,6 +207,7 @@ def load_model(device="cuda:0", checkpoint: str = DEFAULT_CHECKPOINT, strict: bo
         warnings.simplefilter("ignore")
         clip, tokenizer = build_model()
         pt = torch.load(str(checkpoint), map_location="cpu")
+    pt.pop("text_transformer.embeddings.position_ids", None) if "text_transformer.embeddings.position_ids" not in clip.state_dict() else None   # a fixed arange buffer that newer transformers versions no longer store
     model_keys = set(clip.state_dict().keys())
     report = {
         "checkpoint": str(checkpoint),

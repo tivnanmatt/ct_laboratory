@@ -12,6 +12,7 @@ RUN pip install numpy scipy pandas pyyaml nibabel pydicom huggingface_hub lpips 
 # CT-CLIP model code (not pip-installable as used here); the checkpoint is fetched at run time into /app/inputs
 RUN git clone https://github.com/ibrahimethemhamamci/CT-CLIP.git /opt/CT-CLIP && git -C /opt/CT-CLIP checkout a2a155c
 ENV CTCLIP_REPO=/opt/CT-CLIP
+RUN pip install xraydb matplotlib scikit-learn
 # ct_laboratory: compile the CUDA projectors for RTX 30/40/50-class and RTX PRO 6000 (Blackwell) GPUs
 COPY . /opt/ct_laboratory
 ENV TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0"
