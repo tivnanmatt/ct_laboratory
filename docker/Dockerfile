@@ -6,7 +6,7 @@
 # /app/outputs  results: <case>/metrics.json, <case>/<arm>/dicom, <case>/<arm>/sinogram.npy, summary/
 FROM pytorch/pytorch:2.9.1-cuda12.8-cudnn9-devel
 ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PYTHONUNBUFFERED=1
-RUN apt-get update && apt-get install -y --no-install-recommends git build-essential rsync openssh-client && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential rsync openssh-client openssh-server && rm -rf /var/lib/apt/lists/*
 RUN pip install numpy scipy pandas pyyaml nibabel pydicom huggingface_hub lpips einops beartype ema_pytorch accelerate \
         "transformers>=4.40,<5" "vector-quantize-pytorch==1.1.2" opencv-python-headless ftfy regex tqdm pillow
 # CT-CLIP model code (not pip-installable as used here); the checkpoint is fetched at run time into /app/inputs
@@ -21,4 +21,5 @@ RUN python -c "import lpips; lpips.LPIPS(net='alex')" && \
     python -c "from transformers import BertTokenizer, BertModel; n='microsoft/BiomedVLP-CXR-BERT-specialized'; BertTokenizer.from_pretrained(n, do_lower_case=True); BertModel.from_pretrained(n)"
 RUN mkdir -p /app/inputs /app/outputs /app/configs && cp /opt/ct_laboratory/docker/*.yml /app/configs/
 WORKDIR /app
+ENTRYPOINT ["/opt/ct_laboratory/docker/entrypoint.sh"]
 CMD ["ctlab", "pipeline", "run", "/app/configs/ctrate_staticct.yml"]

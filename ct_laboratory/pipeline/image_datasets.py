@@ -33,7 +33,6 @@ class CTRate:
 
     def all_cases(self, one_per_patient=True):
         """Every case of the split, in label-file order; by default the first volume of each patient."""
-        self.labels_frame = None
         import pandas as pd
         f, _ = self._fetch(f"dataset/multi_abnormality_labels/{self.split}_predicted_labels.csv"); names = [n[:-7] for n in pd.read_csv(f).VolumeName]
         if not one_per_patient: return names

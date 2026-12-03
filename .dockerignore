@@ -5,3 +5,8 @@ build
 *.egg-info
 benchmark
 python_examples/test_outputs
+outputs
+*.mp4
+*.pth
+env_notes.txt
+print_code.py
