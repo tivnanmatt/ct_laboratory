@@ -27,6 +27,18 @@ def rotation_plan(n_z, scan=SCAN):
     return z0, scan["step_slices"], math.ceil((n_z - 1) / scan["step_slices"]) + 1
 
 
+class _RolledProjection(torch.autograd.Function):
+    """y = A x through the fused rolled kernels; backward is the exact adjoint (rolled back projection)."""
+
+    @staticmethod
+    def forward(ctx, x, ring):
+        ctx.ring = ring; return ring.P.forward_project_rolled(x.contiguous(), ring.n_rotation, z0=ring.z0, zstep=ring.step)
+
+    @staticmethod
+    def backward(ctx, g):
+        return ctx.ring.back(g.contiguous()), None
+
+
 class StepShootRing:
     """The same ring projector applied to a rolling window of slices.  Measurements [n_rotation, n_pix]."""
 
@@ -40,6 +52,8 @@ class StepShootRing:
         self.shape = (self.n_rotation, self.P.n_pix)
 
     def fwd(self, x):
+        """A x; differentiable (autograd backward = `back`) when x requires grad."""
+        if torch.is_grad_enabled() and x.requires_grad: return _RolledProjection.apply(x, self)
         return self.P.forward_project_rolled(x, self.n_rotation, z0=self.z0, zstep=self.step)
 
     def back(self, y):
