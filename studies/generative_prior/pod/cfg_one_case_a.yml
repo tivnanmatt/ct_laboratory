@@ -1,0 +1,39 @@
+# Recon-algorithm study: CT-RATE chest CT -> 20-source static CT at 16 mAs per rotation -> analytic, iterative and generative
+# (MAISI v2 latent prior) reconstructions -> image quality + CT-CLIP.  Same commands as ctrate_staticct.yml.
+# The MAISI weights (nvidia/NV-Generate-CT, NVIDIA non-commercial licence) are downloaded by `precompute` to <inputs_dir>/maisi.
+# GPU: >= 48 GB recommended (prior decode/VJP ~20-30 GB plus the projector).  ~70 min per case (DPS ~45, Flower ~20).
+study: ctrate_generative_20src
+inputs_dir: /app/inputs
+output:
+  dir: /app/outputs
+  save: [metrics, images]
+cases: [valid_108_a_1]
+
+image_dataset:
+  class: ct_laboratory.pipeline.image_datasets.CTRate
+  params: {split: valid, fov_mm: 384, slice_mm: 1.5, keep_downloads: true}   # two GPU workers share the download
+
+simulator:
+  class: ct_laboratory.pipeline.simulators.StaticCTPoisson
+  params: {n_source: 20, mAs_per_rotation: [16]}
+
+reconstructors:                   # arms <name>_mAs16, run in this order; each finished arm is checkpointed (<case>/<arm>/arm.json)
+  fbp:
+    class: ct_laboratory.pipeline.generative.RampFBP
+    params: {n_source: 20}
+  eigen_fbp:
+    class: ct_laboratory.pipeline.generative.EigenFBP
+    params: {n_source: 20, model_n_source: 240, beta: 240.1}
+  iterative:
+    class: ct_laboratory.pipeline.reconstructors.PLSPCG
+    params: {n_source: 20, iters: 200, beta: 20.01, preconditioner: jacobi}
+  flower:
+    class: ct_laboratory.pipeline.generative.LatentFlower
+    params: {n_source: 20, steps: 30, cg_iters: 5, s_hu: 100}
+
+metrics:
+  - {class: ct_laboratory.pipeline.metrics.RMSE,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.PSNR,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.SSIM,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.LPIPS, params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.CTCLIPZeroShot}

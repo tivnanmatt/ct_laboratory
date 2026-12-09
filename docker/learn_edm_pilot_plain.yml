@@ -1,0 +1,10 @@
+# Phase 3 pilot: pixel-domain 3D EDM denoiser on streamed CT-RATE train patches (plain variant).
+#   torchrun --nproc_per_node=<gpus> -m ct_laboratory.learn.train /app/configs/learn_edm_pilot_plain.yml
+out_dir: /app/train/edm_pilot_plain
+cache_dir: /app/inputs
+sigma_data: 0.5
+
+net: {channels: [32, 64, 128, 192, 256, 256], blocks: 2, attn_levels: [4, 5]}
+data: {patch: 128, buffer: 48, uses: 64, workers: 8}
+train: {batch: 2, lr: 1.0e-4, warmup: 500, steps: 20000, ema: 0.999, ckpt_every: 1000, val_every: 1000, log_every: 50}
+val: {cases: /app/inputs/cases_128.txt, n_cases: 8, per_case: 2, sigmas_hu: [10, 25, 50, 100, 200, 400, 1000]}
