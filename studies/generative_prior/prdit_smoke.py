@@ -56,6 +56,11 @@ class PRDiT:
         """chain rule for a gradient w.r.t. the HU volume [X, Y, Z] -> w.r.t. the model tensor (d HU / d u = UNIT)"""
         v = g.permute(*self.perm); return (UNIT * (v.flip(self.flip) if self.flip else v))[None, None]
 
+    def grad_u_to_hu(self, g):
+        """chain rule for a gradient w.r.t. the model tensor -> w.r.t. the HU volume [X, Y, Z] (d u / d HU = 1 / UNIT)"""
+        v = g[0, 0]; v = v.flip(self.flip) if self.flip else v; inv = [self.perm.index(i) for i in range(3)]
+        return v.permute(*inv) / UNIT
+
     def t_of_s(self, s): return 2000.0 * math.atan(s) / math.pi
 
     def denoise_u(self, y, s):
@@ -196,6 +201,37 @@ def sample_flower(pr, P, steps=50, iters=20, c=1.0, nu_min=5.0, beta=0.0, t_max=
     return hu, hist
 
 
+def recon_red(pr, P, iters=30, sd=30.0, nu=30.0, pcg=10, init_it=50, log=None):
+    """RED (Romano et al. 2017), fixed-point form with the study's PCG:  x <- argmin 1/2 ||A x - y||^2 + lam/2 ||x - D(x_prev, sd)||^2,
+    lam = sy2 / nu^2 (nu = trust in the denoised image, HU).  Fixed point: A^T(Ax - y) + lam (x - D(x)) = 0.  Deterministic."""
+    x = P.solve(torch.zeros_like(P.truth), 0.0, 10.0, init_it); lam = P.sy2 / nu ** 2; hist = []
+    for k in range(iters):
+        xd = pr.denoise_hu(x, sd).clamp(-1024.0, 1476.0)
+        x = P.solve(x, lam, 0.0, pcg, xc=xd).clamp(-1024.0, 1476.0)
+        if log and (k % max(1, iters // 5) == 0 or k == iters - 1): hist.append(dict(it=k, **P.metrics(x)))
+    return x, hist
+
+
+def recon_reddiff(pr, P, iters=1000, lam=1000.0, lr=10.0, t_max=999.0, t_min=0.0, init_it=50, seed=0, log=None):
+    """RED-diff (Mardani et al. 2023): one image mu (HU), Adam on  1/2 ||A mu - y||^2 / sy2  +  lam * w_t * sg[eps_hat(x_t, t) - eps]^T u(mu),
+    x_t = cos(a) u(mu) + sin(a) eps, w_t = sigma_t / alpha_t = tan(a), t descending linearly t_max -> t_min; no backprop through the network.
+    Initialised at the PLS solution.  Deterministic for a fixed seed."""
+    g = torch.Generator(device=pr.dev).manual_seed(seed)
+    mu = P.solve(torch.zeros_like(P.truth), 0.0, 10.0, init_it).clone().requires_grad_(True); opt = torch.optim.Adam([mu], lr=lr); hist = []
+    ts = np.linspace(t_max, t_min, iters)
+    for k, t in enumerate(ts):
+        a = float(t) / 1000 * math.pi / 2; w = math.tan(a)
+        with torch.no_grad():
+            u = pr.to_u(mu.detach()); eps = torch.randn(u.shape, device=u.device, generator=g)
+            ehat, _ = pr.raw(math.cos(a) * u + math.sin(a) * eps, torch.full((1,), float(t), device=u.device))
+            g_prior = lam * w * pr.grad_u_to_hu(ehat - eps)
+            r = P.A(mu.detach()) - P.ytil; g_data = P.AT(r) / P.sy2
+        opt.zero_grad(); mu.grad = (g_data + g_prior) * P.m; opt.step()
+        with torch.no_grad(): mu.clamp_(-1024.0, 1476.0)
+        if log and (k % max(1, iters // 5) == 0 or k == iters - 1): hist.append(dict(it=k, t=float(t), **P.metrics(mu.detach())))
+    return mu.detach(), hist
+
+
 def sample_tf(pr, P, steps=1000, rho=0.7, forward_step=4, noise_weight=0.95, cutoff=20, seed=0):
     """TF-PRDiT `_guided_steps`, unchanged except the projector: residual = A x0 - ytil (our ring), loss = ||residual||,
     gradient w.r.t. the predicted u0 (not through the network), cosine-decayed, added to the predictor step."""
@@ -312,6 +348,17 @@ def main():
             elif kind == "flower": x, hist = sample_flower(pr, P, steps=int(kw.get("steps", 50)), iters=int(kw.get("it", 20)), c=kw.get("c", 1.0), nu_min=kw.get("numin", 5.0), beta=kw.get("beta", 0.0), seed=int(kw.get("seed", 0)), log=True)
             elif kind == "ddsp": x, hist = sample_dds(pr, P, steps=int(kw.get("steps", 100)), cg_iters=int(kw.get("cg", 5)), eta=kw.get("eta", 0.85), seed=int(kw.get("seed", 0)), log=True, pcg=True)
             elif kind == "plsp": x = P.solve(torch.zeros_like(truth), 0.0, kw.get("beta", 10.0), int(kw.get("iters", 200)))
+            elif kind == "red": x, hist = recon_red(pr, P, iters=int(kw.get("it", 30)), sd=kw.get("sd", 30.0), nu=kw.get("nu", 30.0), pcg=int(kw.get("pcg", 10)), log=True)
+            elif kind == "reddiff": x, hist = recon_reddiff(pr, P, iters=int(kw.get("it", 1000)), lam=kw.get("lam", 1000.0), lr=kw.get("lr", 10.0), t_max=kw.get("tmax", 999.0), t_min=kw.get("tmin", 0.0), log=True)
+            elif kind == "flowermean":                       # posterior mean of n Flower samples; calibration of the per-voxel std
+                n = int(kw.get("n", 8)); xs = []
+                for sd_ in range(n):
+                    xi, _ = sample_flower(pr, P, steps=int(kw.get("steps", 50)), iters=int(kw.get("it", 20)), seed=sd_); xs.append(xi)
+                xs = torch.stack(xs); x = xs.mean(0); sdv = xs.std(0); err = (x - truth).abs(); body = truth > -900
+                hist = dict(single_rmse_lung=[P.metrics(v)["rmse_lung"] for v in xs], cover_1sd_body=((err <= sdv)[body].float().mean().item()),
+                            cover_2sd_body=((err <= 2 * sdv)[body].float().mean().item()), mean_sd_body=sdv[body].mean().item(),
+                            rms_err_body=err[body].pow(2).mean().sqrt().item(), corr_sd_err=torch.corrcoef(torch.stack([sdv[body], err[body]]))[0, 1].item())
+                torch.save(sdv.half().cpu(), os.path.join(a.out, f"recon{a.tag}_{name}_sd.pt"))
             elif kind == "dps": x = sample_dps(pr, P, steps=int(kw.get("steps", 200)), zeta=kw.get("zeta", 1.0), seed=int(kw.get("seed", 0)))
             else: raise ValueError(kind)
             met = P.metrics(x); met["time_s"] = time.time() - t0; met["hist"] = hist; results[name] = met
