@@ -1,5 +1,5 @@
 """Scatter and off-focal models (see README.md in this folder for the equations and when to use which)."""
-from .scatter_models import ZeroScatterModel, ConstantScatterModel
+from .scatter_models import ZeroScatterModel, ConstantScatterModel, ConstantScatterFractionModel
 from .kernels import gaussian_matrix, blur_air_padded
 from .off_focal import OffFocalRadiation, FocalSpotBlur
 from .room_scatter import RoomScatter

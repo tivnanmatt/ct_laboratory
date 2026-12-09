@@ -126,3 +126,34 @@ class ConstantScatterModel(torch.nn.Module):
         scatter = scatter_shape * self.target_scatter_photons
         
         return scatter
+
+
+class ConstantScatterFractionModel(torch.nn.Module):
+    """
+    Constant scatter-to-primary ratio: every ray gets `scatter_to_primary` times its own attenuated primary, with the primary's spectrum.
+
+        scatter[ray, exposure, E] = SPR * q_attenuated[ray, exposure, E]
+
+    (the counterpart of ConstantScatterModel, which adds the same number of photons to every ray).  `per_ray=False` uses the mean primary over
+    rays instead: a flat field whose total is SPR times the total primary.
+
+    Output: [n_rays, n_exposures, n_energies]
+    """
+    def __init__(self, scatter_to_primary=0.1, per_ray=True):
+        super().__init__()
+        self.scatter_to_primary = scatter_to_primary; self.per_ray = per_ray
+        self.basis_materials = None; self.emission_op = None; self.filter_op = None; self._is_calibrated = False
+
+    def calibrate_scatter(self, basis_materials, emission_op, filter_op):
+        self.basis_materials = basis_materials; self.emission_op = emission_op; self.filter_op = filter_op; self._is_calibrated = True
+        return self
+
+    def forward(self, x_basis, q_attenuated=None):
+        if q_attenuated is None:
+            if not self._is_calibrated:
+                raise RuntimeError("ConstantScatterFractionModel must be calibrated before use. Call calibrate_scatter().")
+            dummy = torch.ones(x_basis.shape[0], 1, self.basis_materials.n_energies, device=x_basis.device)
+            q_attenuated = self.filter_op(self.emission_op(dummy)) * self.basis_materials.compute_transmission(x_basis).unsqueeze(1)
+        if self.per_ray:
+            return self.scatter_to_primary * q_attenuated
+        return self.scatter_to_primary * q_attenuated.mean(dim=0, keepdim=True).expand_as(q_attenuated)

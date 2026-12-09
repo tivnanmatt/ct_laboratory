@@ -21,6 +21,12 @@ ENV MAISI_REPO=/opt/NV-Generate-CTMR
 COPY . /opt/ct_laboratory
 ENV TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0"
 RUN cd /opt/ct_laboratory && pip install -e . && python -c "import ct_laboratory._C"
+# Monte Carlo scatter (ct_laboratory.physics.xray.scatter.monte_carlo): spectrum model, and MC-GPU (FDA, public domain) with the history-log patch.
+# The fixed-ring MC-GPU source is not in this repository: place it in third_party/mcgpu/ before building; without it the image builds as before.
+RUN apt-get update && apt-get install -y --no-install-recommends zlib1g-dev && rm -rf /var/lib/apt/lists/* && pip install spekpy
+RUN if [ -f /opt/ct_laboratory/third_party/mcgpu/MC-GPU_v1.3.cu ]; then cp -r /opt/ct_laboratory/third_party/mcgpu /opt/mcgpu && \
+        python /opt/ct_laboratory/ct_laboratory/physics/xray/scatter/monte_carlo/mcgpu_patch.py /opt/mcgpu --build --arch=80,86,89,90,120; fi
+ENV MCGPU_HOME=/opt/mcgpu
 # pre-fetch the small public weights (LPIPS AlexNet, text encoder) so runs need the network only for gated CT-RATE files
 RUN python -c "import lpips; lpips.LPIPS(net='alex')" && \
     python -c "from transformers import BertTokenizer, BertModel; n='microsoft/BiomedVLP-CXR-BERT-specialized'; BertTokenizer.from_pretrained(n, do_lower_case=True); BertModel.from_pretrained(n)"

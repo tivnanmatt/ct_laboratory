@@ -17,3 +17,4 @@ ct_laboratory.egg-info/
 *.dat
 output/
 *.egg-info/
+third_party/mcgpu/
