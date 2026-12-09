@@ -116,6 +116,20 @@ class Problem:
             Hp = H(p); al = rr / (p * Hp).sum().clamp_min(1e-30); x = x + al * p; r = r - al * Hp; rn = (r * r).sum(); p = r + (rn / rr) * p; rr = rn
         return x
 
+    def solve(self, x0, lam=0.0, beta=0.0, iters=10, xc=None):
+        """The study's PLS-PCG inner solver (HU units): argmin 1/2 ||A x - ytil||^2 + beta/2 x^T L x + lam/2 ||x - xc||^2,
+        Jacobi preconditioner diag(A^T A + beta L + lam), warm start x0 (xc defaults to x0).  beta is PLSPCG's beta (same units)."""
+        from ct_laboratory.pipeline.reconstructors import _lap, _lap_diag
+        if xc is None: xc = x0
+        if not hasattr(self, "_ata1"): self._ata1 = self.op.back(self.op.fwd(self.m.clone())) * self.m
+        k2 = self.k ** 2; m = self.m
+        H = lambda v: self.AT(self.A(v)) + k2 * beta * _lap(v * m, 1.0) * m + lam * v * m
+        dg = (k2 * (self._ata1 + beta * _lap_diag(m.shape, 1.0, m.device)) + lam).clamp_min(1e-30); Pc = lambda r: r * m / dg
+        x = x0 * m; r = (self.AT(self.ytil) + lam * xc * m) - H(x); z = Pc(r); p = z.clone(); rz = (r * z).sum()
+        for _ in range(int(iters)):
+            Hp = H(p); al = rz / (p * Hp).sum().clamp_min(1e-30); x = x + al * p; r = r - al * Hp; z = Pc(r); rzn = (r * z).sum(); p = z + (rzn / rz) * p; rz = rzn
+        return x * m + x0 * (1 - m)
+
     def metrics(self, x):
         lo, hi = -1350.0, 150.0; a = x.clamp(lo, hi); b = self.truth.clamp(lo, hi); body = self.truth > -500
         return dict(rmse_lung=((a - b) ** 2).mean().sqrt().item(), rmse_body=((x - self.truth)[body] ** 2).mean().sqrt().item(),
@@ -146,7 +160,7 @@ def ddim(u0, eps, a, an, eta, g):
     return cn * u0 + math.sqrt(max(sn ** 2 - sig ** 2, 0.0)) * eps + sig * torch.randn(u0.shape, device=u0.device, generator=g)
 
 
-def sample_dds(pr, P, steps=50, cg_iters=5, lam_hu=0.0, eta=0.85, t_max=999.0, seed=0, final_cg=0, log=None):
+def sample_dds(pr, P, steps=50, cg_iters=5, lam_hu=0.0, eta=0.85, t_max=999.0, seed=0, final_cg=0, log=None, pcg=False):
     """Decomposed diffusion sampling (Chung et al. 2024) in pixel space: u0 = D(x_t); x0 <- CG on the data term from u0 (lam_hu > 0: proximal,
     lam = sy2 / lam_hu^2 per HU^2); renoise with DDIM(eta) using eps recomputed from the corrected x0."""
     g = torch.Generator(device=pr.dev).manual_seed(seed); x = torch.randn((1, 1, 128, 128, 128), device=pr.dev, generator=g); ts = tgrid(steps, t_max)
@@ -156,12 +170,29 @@ def sample_dds(pr, P, steps=50, cg_iters=5, lam_hu=0.0, eta=0.85, t_max=999.0, s
         for i, (t, tn) in enumerate(zip(ts[:-1], ts[1:])):
             a, an = t / 1000 * math.pi / 2, tn / 1000 * math.pi / 2
             eps, u0 = pr.raw(x, torch.full((1,), float(t), device=pr.dev)); u0 = u0.clamp(U_LO, U_HI)
-            hu = P.cg(pr.from_u(u0), lam, cg_iters) if cg_iters > 0 else pr.from_u(u0)
+            hu = (P.solve(pr.from_u(u0), lam, 0.0, cg_iters) if pcg else P.cg(pr.from_u(u0), lam, cg_iters)) if cg_iters > 0 else pr.from_u(u0)
             hu = hu.clamp(-1024.0, 1476.0); u0c = pr.to_u(hu)
             eps = (x - math.cos(a) * u0c) / max(math.sin(a), 1e-6) if t < 999.5 else eps
             if log and (i % max(1, steps // 5) == 0 or i == steps - 1): hist.append(dict(step=i, t=float(t), **P.metrics(hu)))
             x = ddim(u0c, eps, a, an, eta, g)
     if final_cg: hu = P.cg(hu, 0.0, final_cg)
+    return hu, hist
+
+
+def sample_flower(pr, P, steps=50, iters=20, c=1.0, nu_min=5.0, beta=0.0, t_max=999.0, seed=0, log=None):
+    """Flower (Pierret & Galerne 2025) with the pixel prior, VP form.  Per step: Tweedie estimate x0 = D(x_t) (one network call);
+    MAP refinement with the study's PLS-PCG: argmin 1/2 ||A x - y||^2 + beta/2 x^T L x + lam/2 ||x - x0||^2, lam = sy2 / nu_t^2,
+    nu_t = max(c * UNIT * sin(a_t), nu_min) HU (error std of the Tweedie estimate, Gaussian-prior bound); re-noise to the next
+    time with fresh noise: x_t' = cos(a') u(x) + sin(a') eps."""
+    g = torch.Generator(device=pr.dev).manual_seed(seed); x = torch.randn((1, 1, 128, 128, 128), device=pr.dev, generator=g); ts = tgrid(steps, t_max); hist = []
+    with torch.no_grad():
+        for i, (t, tn) in enumerate(zip(ts[:-1], ts[1:])):
+            a, an = t / 1000 * math.pi / 2, tn / 1000 * math.pi / 2
+            eps, u0 = pr.raw(x, torch.full((1,), float(t), device=pr.dev)); x0 = pr.from_u(u0.clamp(U_LO, U_HI))
+            nu = max(c * UNIT * math.sin(a), nu_min); lam = P.sy2 / nu ** 2
+            hu = P.solve(x0, lam, beta, iters).clamp(-1024.0, 1476.0)
+            if log and (i % max(1, steps // 5) == 0 or i == steps - 1): hist.append(dict(step=i, t=float(t), nu=nu, **P.metrics(hu)))
+            if an > 0: x = math.cos(an) * pr.to_u(hu) + math.sin(an) * torch.randn(x.shape, device=x.device, generator=g)
     return hu, hist
 
 
@@ -278,6 +309,9 @@ def main():
             elif kind == "fbpish": x = P.cg(torch.zeros_like(truth), 0.0, int(kw.get("iters", 10)))
             elif kind == "tf": x = sample_tf(pr, P, steps=int(kw.get("steps", 1000)), rho=kw.get("rho", 0.7), forward_step=int(kw.get("fs", 4)), seed=int(kw.get("seed", 0)))
             elif kind == "dds": x, hist = sample_dds(pr, P, steps=int(kw.get("steps", 50)), cg_iters=int(kw.get("cg", 5)), lam_hu=kw.get("lam", 0.0), eta=kw.get("eta", 0.85), t_max=kw.get("tmax", 999.0), seed=int(kw.get("seed", 0)), final_cg=int(kw.get("fcg", 0)), log=True)
+            elif kind == "flower": x, hist = sample_flower(pr, P, steps=int(kw.get("steps", 50)), iters=int(kw.get("it", 20)), c=kw.get("c", 1.0), nu_min=kw.get("numin", 5.0), beta=kw.get("beta", 0.0), seed=int(kw.get("seed", 0)), log=True)
+            elif kind == "ddsp": x, hist = sample_dds(pr, P, steps=int(kw.get("steps", 100)), cg_iters=int(kw.get("cg", 5)), eta=kw.get("eta", 0.85), seed=int(kw.get("seed", 0)), log=True, pcg=True)
+            elif kind == "plsp": x = P.solve(torch.zeros_like(truth), 0.0, kw.get("beta", 10.0), int(kw.get("iters", 200)))
             elif kind == "dps": x = sample_dps(pr, P, steps=int(kw.get("steps", 200)), zeta=kw.get("zeta", 1.0), seed=int(kw.get("seed", 0)))
             else: raise ValueError(kind)
             met = P.metrics(x); met["time_s"] = time.time() - t0; met["hist"] = hist; results[name] = met
