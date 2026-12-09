@@ -30,7 +30,10 @@ class Pipeline:
         bad = self.save - {"metrics", "images", "sinograms"}
         if bad: raise ValueError(f"output.save: unknown {sorted(bad)}; choose from metrics, images, sinograms")
         self.dataset = _build(cfg["image_dataset"], self.inputs); self.simulator = _build(cfg["simulator"], self.inputs)
-        self.reconstructor = _build(cfg["reconstructor"], self.inputs); self.metrics = [_build(m, self.inputs) for m in cfg.get("metrics") or []]
+        # one reconstructor (arms named by dose) or a mapping name -> spec (arms named <name>_<dose>, reconstructors run one after another)
+        specs = cfg["reconstructors"] if "reconstructors" in cfg else {None: cfg["reconstructor"]}
+        self.reconstructors = {k: _build(v, self.inputs) for k, v in specs.items()}; self.reconstructor = next(iter(self.reconstructors.values()))
+        self.metrics = [_build(m, self.inputs) for m in cfg.get("metrics") or []]
 
     def cases(self):
         c = self.cfg.get("cases", "all")
@@ -63,17 +66,27 @@ def run_case(pl, case, device="cuda", log=print):
     for m in pl.metrics:
         if m.on_reference: arms["reference"].update(m.sample(dict(image=ref, reference=None, spacing_mm=sp, labels=d["labels"])))
     if "images" in pl.save: write_series(ref.cpu().numpy(), sp, f"{folder}/reference/dicom", case, "reference (original image on the reconstruction grid)")
-    t1 = time.time(); clean = pl.simulator.expectation(d); del x; d["image"] = None; torch.cuda.empty_cache(); rec.prepare(n_z, device); timing["projection_and_setup_s"] = round(time.time() - t1, 2)
-    for di, arm in enumerate(pl.simulator.arm_names()):
-        y = pl.simulator.sample(d, dose_index=di, seed=_seed(case, di), expectation=clean)
-        if "sinograms" in pl.save:
-            import numpy as np; os.makedirs(f"{folder}/{arm}", exist_ok=True); np.save(f"{folder}/{arm}/sinogram.npy", y.cpu().numpy())
-        t1 = time.time(); xh = rec.sample(y); del y; torch.cuda.synchronize(); tr = time.time() - t1
-        res = {"mAs_per_rotation": pl.simulator.doses[di], "reconstruction_s": round(tr, 2)}
-        for m in pl.metrics: res.update(m.sample(dict(image=xh, reference=ref, spacing_mm=sp, labels=d["labels"])))
-        if "images" in pl.save: write_series(xh.cpu().numpy(), sp, f"{folder}/{arm}/dicom", case, f"static CT simulation {arm}")
-        arms[arm] = res; del xh; torch.cuda.empty_cache(); log(f"{case} {arm} recon {tr:.1f}s")
-    rec.release(); del clean; torch.cuda.empty_cache()
+    t1 = time.time(); clean = pl.simulator.expectation(d); del x; d["image"] = None; torch.cuda.empty_cache(); timing["projection_s"] = round(time.time() - t1, 2)
+    for rname, rec in pl.reconstructors.items():
+        t1 = time.time(); rec.prepare(n_z, device); timing[f"setup_s{'' if rname is None else '_' + rname}"] = round(time.time() - t1, 2)
+        for di, dose_arm in enumerate(pl.simulator.arm_names()):
+            arm = dose_arm if rname is None else f"{rname}_{dose_arm}"
+            if os.path.exists(f"{folder}/{arm}/arm.json"): arms[arm] = json.load(open(f"{folder}/{arm}/arm.json")); log(f"{case} {arm} already done"); continue
+            y = pl.simulator.sample(d, dose_index=di, seed=_seed(case, di), expectation=clean)
+            if "sinograms" in pl.save:
+                import numpy as np; os.makedirs(f"{folder}/{arm}", exist_ok=True); np.save(f"{folder}/{arm}/sinogram.npy", y.cpu().numpy())
+            if hasattr(rec, "set_measurement"): rec.set_measurement(i0=pl.simulator.i0(di), mAs_per_rotation=pl.simulator.doses[di])
+            t1 = time.time(); xh = rec.sample(y); del y; torch.cuda.synchronize(); tr = time.time() - t1
+            res = {"mAs_per_rotation": pl.simulator.doses[di], "reconstruction_s": round(tr, 2)}
+            if rname is not None: res["reconstructor"] = rname
+            for m in pl.metrics: res.update(m.sample(dict(image=xh, reference=ref, spacing_mm=sp, labels=d["labels"])))
+            if "images" in pl.save: write_series(xh.cpu().numpy(), sp, f"{folder}/{arm}/dicom", case, f"static CT simulation {arm}")
+            if getattr(rec, "history", None) is not None: res["history"] = rec.history; rec.history = None
+            if len(pl.reconstructors) > 1:      # per-arm checkpoint: long generative arms are not redone after a restart
+                os.makedirs(f"{folder}/{arm}", exist_ok=True); json.dump(res, open(f"{folder}/{arm}/arm.json", "w"), indent=1)
+            arms[arm] = res; del xh; torch.cuda.empty_cache(); log(f"{case} {arm} recon {tr:.1f}s")
+        rec.release()
+    del clean; torch.cuda.empty_cache()
     out = dict(case=case, study=pl.cfg.get("study"), n_slices=n_z, grid_spacing_mm=sp, labels=d["labels"], arms=arms, seconds=round(time.time() - t0, 1), timing=timing)
     json.dump(out, open(f"{folder}/metrics.json.tmp", "w"), indent=1); os.replace(f"{folder}/metrics.json.tmp", f"{folder}/metrics.json")
     return out
@@ -100,14 +113,14 @@ def run(config_path, shard=None, gpus=None):
             r = run_case(pl, c, log=log); log(f"[{i + 1}/{len(todo)}] {c} done in {r['seconds']:.0f}s")
         except Exception:
             failed += 1; os.makedirs(os.path.join(pl.out, c), exist_ok=True); open(os.path.join(pl.out, c, "error.txt"), "w").write(traceback.format_exc()); log(f"[{i + 1}/{len(todo)}] {c} FAILED: {traceback.format_exc().splitlines()[-1]}")
-            pl.reconstructor.release()
+            for r in pl.reconstructors.values(): r.release()
     log(f"worker {shard[0]}/{shard[1]} finished; {failed} failed"); return 1 if failed else 0
 
 
 def precompute(config_path):
     """One-time shared inputs (preconditioner files, model checkpoints) -> inputs dir.  Safe to re-run."""
     pl = load_config(config_path)
-    for obj in [pl.simulator, pl.reconstructor] + pl.metrics:
+    for obj in [pl.simulator] + list(pl.reconstructors.values()) + pl.metrics:
         if hasattr(obj, "precompute"): obj.precompute(log=lambda *m: print(time.strftime("%H:%M:%S"), *m, flush=True))
 
 
