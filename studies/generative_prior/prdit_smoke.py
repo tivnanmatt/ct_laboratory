@@ -296,7 +296,8 @@ def main():
         truth = load_truth(a.case, a.vox, device=dev); torch.save(truth.cpu(), tp); log("truth", tuple(truth.shape), truth.mean().item())
         if a.stage == "prep": return
     truth = torch.load(tp).to(dev)
-    pr = PRDiT(a.repo, a.ckpt, off=a.off, perm=perm, flip=flip, device=dev)
+    analytic = a.stage == "recon" and all(r.split(",")[0] in ("pls", "plsp", "fbp", "fbpish") for r in a.runs.split(";") if r)
+    pr = None if analytic else PRDiT(a.repo, a.ckpt, off=a.off, perm=perm, flip=flip, device=dev)
 
     if a.stage == "orient":
         res = []; g = torch.Generator(device=dev).manual_seed(0); noise = torch.randn(truth.shape, device=dev, generator=g)
@@ -342,6 +343,9 @@ def main():
             kind, *kv = spec.split(","); kw = {k: float(v) for k, v in (e.split("=") for e in kv)}; name = spec.replace(",", "_").replace("=", "")
             t0 = time.time(); hist = None
             if kind == "pls": x = P.pls_recon(kw.get("beta", 1.0), int(kw.get("iters", 200)))
+            elif kind == "fbp":                              # the study's RampFBP on this grid / ring
+                from ct_laboratory.pipeline.generative import RampFBP
+                fb = RampFBP(n_source=20, nx=truth.shape[0], dx=a.vox, scan=scan_for(a.vox), ring=ring); fb.prepare(truth.shape[0]); x = fb.sample(P.y); fb.release()
             elif kind == "fbpish": x = P.cg(torch.zeros_like(truth), 0.0, int(kw.get("iters", 10)))
             elif kind == "tf": x = sample_tf(pr, P, steps=int(kw.get("steps", 1000)), rho=kw.get("rho", 0.7), forward_step=int(kw.get("fs", 4)), seed=int(kw.get("seed", 0)))
             elif kind == "dds": x, hist = sample_dds(pr, P, steps=int(kw.get("steps", 50)), cg_iters=int(kw.get("cg", 5)), lam_hu=kw.get("lam", 0.0), eta=kw.get("eta", 0.85), t_max=kw.get("tmax", 999.0), seed=int(kw.get("seed", 0)), final_cg=int(kw.get("fcg", 0)), log=True)
