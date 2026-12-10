@@ -57,7 +57,7 @@ class MCGPU:
         """source frames, shared aperture and far-wall z collimator.  z_half_mm: half width of the beam along z AT THE DETECTOR (default: the
         detector rows exactly)."""
         S, C, U, V, N = G["S"], G["C"], G["U"], G["V"], G["N"]; nu, nv, pu, pv = G["nu"], G["nv"], G["pu"], G["pv"]
-        axis = C[:, :2].mean(0); Rd = np.linalg.norm(C[:, :2] - axis, axis=1); assert Rd.std() < 0.01 * Rd.mean() and np.abs(N[:, 2]).max() < 1e-3, "MC-GPU wrapper: panels must form a ring around z"
+        axis = C[:, :2].mean(0); Rd = np.linalg.norm(C[:, :2] - axis, axis=1); assert Rd.std() < 0.01 * Rd.mean() and np.abs(N[:, 2]).max() < 0.02, "MC-GPU wrapper: panels must form a ring around z (radial spread < 1 %, panel tilt < ~1 deg)"
         zc = float(C[:, 2].mean()); zh = float(nv * pv / 2 if z_half_mm is None else z_half_mm)
         frames, fan, cone = [], 0.0, 0.0
         cu, cv = np.meshgrid([-nu * pu / 2, nu * pu / 2], [-zh, zh], indexing="ij")

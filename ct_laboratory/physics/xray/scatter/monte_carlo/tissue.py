@@ -21,6 +21,7 @@ TISSUES = {
     "soft_tissue": ("soft_tissue_ICRP110", {"H": 0.102, "C": 0.143, "N": 0.034, "O": 0.708, "Na": 0.002, "P": 0.003, "S": 0.003, "Cl": 0.002, "K": 0.003}),
     "cartilage":   ("cartilage_ICRP110",   {"H": 0.096, "C": 0.099, "N": 0.022, "O": 0.744, "Na": 0.005, "P": 0.022, "S": 0.009, "Cl": 0.003}),
     "bone":        ("bone_ICRP110",        {"H": 0.034, "C": 0.155, "N": 0.042, "O": 0.435, "Na": 0.001, "Mg": 0.002, "P": 0.103, "S": 0.003, "Ca": 0.225}),
+    "water":       ("water",               {"H": 0.111894, "O": 0.888106}),                        # phantoms only: classify() never assigns it
 }
 NAMES = list(TISSUES)
 # TotalSegmentator (task "total", v2) label names
