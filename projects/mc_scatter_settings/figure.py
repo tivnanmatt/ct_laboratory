@@ -45,10 +45,18 @@ for q, (name, im, vm) in zip(ax, panels):
     q.imshow(im.T.numpy(), cmap="gray", aspect="auto", vmin=None if vm is None else 0, vmax=vm, interpolation="nearest"); q.set_xticks([]); q.set_yticks([]); q.grid(False); q.set_ylabel(name, rotation=0, ha="right", va="center", fontsize=8)
 fig.suptitle(f"Scatter on the 30 lit modules of one source (960 x 32 pixels): raw counts and smoothed estimates, same gray scale", fontsize=9.5, x=0.2, ha="left"); fig.savefig(os.path.join(a.out, "fig_arc.png"), dpi=170); plt.close(fig)
 
-ks = [k for k in (key(2e7), key(2e8), key(2e9)) if k in F]; fig, ax = plt.subplots(1, 2 + len(ks), figsize=(3.3 * (2 + len(ks)), 3.7), facecolor="black"); fig.subplots_adjust(left=0.005, right=0.995, top=0.86, bottom=0.01, wspace=0.02)
-ref = F["reference"]; c = slice(64, 448); shows = [("reference: FBP with high-count scatter\n(window -1350 to 150 HU)", ref, (-1350, 150), "gray"), (f"no scatter in the model: error\nrms {fb['no scatter in the model']['rms_hu']:.0f} HU (window +-100)", F["no_scatter"] - ref, (-100, 100), "gray")]
-shows += [(f"{k} histories, smoothed: error\nrms {fb['low count ' + k]['rms_hu']:.1f} HU (window +-20)", F[k] - ref, (-20, 20), "gray") for k in ks]
-for q, (name, im, w, cm) in zip(ax, shows): q.imshow(im[c, c].T.numpy(), cmap=cm, vmin=w[0], vmax=w[1]); q.axis("off"); q.set_title(name, color="white", fontsize=8)
+ref = F["reference"]; c = slice(64, 448); W = (-1350, 150); t = F["truth"]; e = F["truth_vox"] * t.shape[0] / 2; ec = F["dx"] * (c.stop - c.start) / 2; rms = lambda k: fb[k]["rms_hu"]
+fig, ax = plt.subplots(2, 4, figsize=(13.2, 7.1), facecolor="black"); fig.subplots_adjust(left=0.005, right=0.995, top=0.90, bottom=0.01, wspace=0.02, hspace=0.14)
+top = [("object: CT-RATE patient, 3 mm tissue model", t, (-e, e, e, -e)), ("nonlinear Poisson model (trial simulator)\nno noise, ramp FBP", F["vct"][c, c], None), ("nonlinear Poisson model\nPoisson noise at 128 mAs per rotation, ramp FBP", F["vct_noisy"][c, c], None), ("polyenergetic primary + Monte Carlo scatter\nPoisson noise at 128 mAs per rotation, ramp FBP", F["reference_noisy"][c, c], None)]
+for q, (name, im, ex) in zip(ax[0], top):
+    q.imshow(im.T.numpy(), cmap="gray", vmin=W[0], vmax=W[1], extent=ex or (-ec, ec, ec, -ec)); q.set_xlim(-ec, ec); q.set_ylim(ec, -ec); q.axis("off"); q.set_title(name, color="white", fontsize=8.5)
+k8 = key(2e8); bot = [("polyenergetic primary + high-count scatter\nno noise, ramp FBP (reference)", ref, W), (f"scatter left out of the data: difference\nrms {rms('no scatter in the model'):.0f} HU (window +-200)", F["no_scatter"] - ref, (-200, 200)),
+       (f"2e8 histories, unsmoothed scatter: difference\nrms {rms('low count ' + k8 + ', no smoothing'):.0f} HU (window +-200)", None, (-200, 200)), (f"2e8 histories, smoothed scatter: difference\nrms {rms('low count ' + k8):.1f} HU (window +-20)", F[k8] - ref, (-20, 20))]
+if "raw_" + k8 in F: bot[2] = (bot[2][0], F["raw_" + k8] - ref, bot[2][2])
+for q, (name, im, w) in zip(ax[1], bot):
+    q.axis("off")
+    if im is not None: q.imshow(im[c, c].T.numpy(), cmap="gray", vmin=w[0], vmax=w[1]); q.set_title(name, color="white", fontsize=8.5)
+fig.text(0.005, 0.972, f"One rotation, {an['n_source']} sources, single slice at the ring plane.  Top: display window -1350 to 150 HU.  Bottom: reference and differences from it.", color="white", fontsize=9, ha="left")
 fig.savefig(os.path.join(a.out, "fig_fbp.png"), dpi=170, facecolor="black"); plt.close(fig)
 
 # ---------------------------------------------------------------- figure 3: spectrum

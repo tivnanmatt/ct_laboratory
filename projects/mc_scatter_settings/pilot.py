@@ -169,7 +169,7 @@ def fbp():
     ref = est.field(Rall / hall, sig(1.8, 6.0, 4.0)) * scale                                                              # scatter SIGNAL of the reference (its own local spectrum)
     r_slot = (torch.as_tensor(sum(P[k]["H"]["slot"] for k in P), dtype=torch.float32, device=dev) @ d["resp"].to(dev)) / torch.as_tensor(sum(P[k]["H"]["slot"] for k in P), dtype=torch.float32, device=dev).sum(1)
     R_ = RampFBP(n_source=ns); R_.prepare(1, dev)
-    def img(y): return R_.sample((-torch.log(y)).permute(0, 2, 1).reshape(1, -1))[:, :, 0]
+    def img(y): return R_.sample((-torch.log(y)).reshape(1, -1))[:, :, 0]                                              # projector pixel order is [view, u, v]: no transpose
     x_ref = img(py + ref); body = x_ref > -500; out = {}; imgs = dict(reference=x_ref.cpu(), no_scatter=img(py).cpu())
     def err(x): e = (x - x_ref)[body]; return dict(rms_hu=float((e ** 2).mean().sqrt()), mean_hu=float(e.mean()), p99_abs_hu=float(e.abs().quantile(0.99)))
     out["no scatter in the model"] = err(img(py)); out["reference, one spectrum"] = err(img(py + est.field(Kall / hall, sig(1.8, 6.0, 4.0)) * g * scale)); out["reference, spectrum by arc position"] = err(img(py + est.field(Kall / hall, sig(1.8, 6.0, 4.0)) * r_slot[est.slot][:, None, None] * scale))
@@ -180,7 +180,15 @@ def fbp():
     for h in sorted(lv):
         b = an["best"][f"{h:.0e}"]["best_line"][:3]; xs = [img(py + est.field(f, sig(*b)) * r_slot[est.slot][:, None, None] * scale) for f in lv[h]]; e = [err(x) for x in xs]
         out[f"low count {h:.0e}"] = dict(bandwidths=b, **{k: float(np.mean([q[k] for q in e])) for k in e[0]}); imgs[f"{h:.0e}"] = xs[0].cpu()
-        xr = img(py + lv[h][0] * g * scale + 1e-12); out[f"low count {h:.0e}, no smoothing"] = err(xr)
+        xr = img(py + lv[h][0] * g * scale + 1e-12); out[f"low count {h:.0e}, no smoothing"] = err(xr); imgs[f"raw_{h:.0e}"] = xr.cpu()
+    # the virtual clinical trial model on the same object and ring: monoenergetic line integrals, Poisson noise, no scatter
+    from ct_laboratory.tomography.voxel_projector_3d_module import VoxelProjector3D
+    from ct_laboratory.pipeline.simulators import hu_to_mu
+    pr = torch.load(a.prep, weights_only=False); hu = pr["hu"].to(dev).float(); nx, ny, nz = hu.shape; v = pr["vox"]; M = torch.diag(torch.tensor([v, v, v])); b = torch.tensor([-(nx - 1) / 2 * v, -(ny - 1) / 2 * v, -(nz - 1) / 2 * v])
+    Pj = VoxelProjector3D(nx, ny, nz, M, b, views, device=dev, backend="cuda", cache="none"); yv = torch.exp(-Pj.forward_project(hu_to_mu(hu, R_.mu_water).contiguous())).reshape(py.shape); torch.manual_seed(0)
+    I0 = float(d["n_air"]); noisy = lambda y: (torch.poisson(y * I0) / I0).clamp_min(0.5 / I0)                                 # y is the signal with air = 1; I0 photons per pixel in air at full dose
+    imgs.update(truth=hu[:, :, nz // 2].cpu(), truth_vox=v, vct=img(yv).cpu(), vct_noisy=img(noisy(yv)).cpu(), reference_noisy=img(noisy(py + ref)).cpu(), no_scatter_noisy=img(noisy(py)).cpu(), dx=R_.dx)
+    out["photons per pixel in air"] = I0
     for k, v in out.items(): log(k, v)
     json.dump(out, open(os.path.join(a.out, "fbp.json"), "w"), indent=1); torch.save(imgs, os.path.join(a.out, "fbp.pt")); log("fbp done")
 
