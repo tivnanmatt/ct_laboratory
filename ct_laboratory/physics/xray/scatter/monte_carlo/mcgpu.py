@@ -58,9 +58,11 @@ class MCGPU:
         detector rows exactly)."""
         S, C, U, V, N = G["S"], G["C"], G["U"], G["V"], G["N"]; nu, nv, pu, pv = G["nu"], G["nv"], G["pu"], G["pv"]
         axis = C[:, :2].mean(0); Rd = np.linalg.norm(C[:, :2] - axis, axis=1); assert Rd.std() < 0.01 * Rd.mean() and np.abs(N[:, 2]).max() < 0.02, "MC-GPU wrapper: panels must form a ring around z (radial spread < 1 %, panel tilt < ~1 deg)"
-        zc = float(C[:, 2].mean()); zh = float(nv * pv / 2 if z_half_mm is None else z_half_mm)
+        zc = float(C[:, 2].mean()); zh = float(nv * pv / 2 if z_half_mm is None else (z_half_mm if np.isscalar(z_half_mm) else 0.0)); zoff = 0.0
+        if z_half_mm is not None and not np.isscalar(z_half_mm):                                        # (z_lo, z_hi): one-sided / asymmetric beam, z AT THE FAR WALL relative to the detector mid-plane
+            zlo, zhi = float(z_half_mm[0]), float(z_half_mm[1]); zoff = (zlo + zhi) / 2; zh = (zhi - zlo) / 2; zc = zc + zoff
         frames, fan, cone = [], 0.0, 0.0
-        cu, cv = np.meshgrid([-nu * pu / 2, nu * pu / 2], [-zh, zh], indexing="ij")
+        cu, cv = np.meshgrid([-nu * pu / 2, nu * pu / 2], [zoff - zh, zoff + zh], indexing="ij")
         for s in sources:
             lit = np.nonzero(G["view_of"][s] >= 0)[0]; y = C[lit].mean(0) - S[s]; y /= np.linalg.norm(y); x = np.cross(y, [0, 0, 1.0]); x /= np.linalg.norm(x); z = np.cross(x, y)
             P = C[lit][:, None, :] + cu.reshape(-1, 1)[None] * U[lit][:, None, :] + cv.reshape(-1, 1)[None] * np.array([0, 0, 1.0])[None, None, :] - S[s]
