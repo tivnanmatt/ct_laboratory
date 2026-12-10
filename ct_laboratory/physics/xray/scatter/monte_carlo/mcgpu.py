@@ -29,7 +29,7 @@ class MCGPU:
     def __init__(self, home=None, work="/tmp/mcgpu", gpu=0):
         """home: folder with MC-GPU_v1.3.x and MC-GPU_material_files/ (default $MCGPU_HOME)"""
         self.home = Path(home or os.environ.get("MCGPU_HOME", "/opt/mcgpu")); self.work = Path(work); self.gpu = gpu
-        self.exe = self.home / "MC-GPU_v1.3.x"; assert self.exe.exists(), f"no MC-GPU build at {self.exe} (see mcgpu_patch.py)"
+        self._omega = {}; self.exe = self.home / "MC-GPU_v1.3.x"; assert self.exe.exists(), f"no MC-GPU build at {self.exe} (see mcgpu_patch.py)"
 
     # ---------------------------------------------------------------- inputs
     @staticmethod
@@ -144,7 +144,10 @@ NO
         for ib, sb in enumerate(batches):
             g = self.geometry(G, sb, corner, z_half_mm); h = int(histories * len(sb) / len(sources)); cap = int(hist_max or min(max(2e6, 0.025 * h), 3e7))
             self._write_inputs(rd, G, g, sb, corner, k.shape, d_mm, h, seed + 7919 * ib, rd / "phantom.vox.gz", rd / "spectrum.spc")
-            for i, s in enumerate(sb): out["omega"][s] = self.accepted_solid_angle(g, g["frames"][i], G["S"][s], n=400)
+            for i, s in enumerate(sb):                                                                           # geometry only: computed once per geometry, then reused
+                key = (round(float(g["theta"]), 6), round(float(g["phi"]), 6), round(float(g["Rd"]), 4), round(float(g["zc"]), 4), round(float(g["zh"]), 4), np.asarray(g["axis"], np.float64).round(4).tobytes(), np.asarray(g["frames"][i], np.float64).round(7).tobytes(), np.asarray(G["S"][s], np.float64).round(4).tobytes())
+                if key not in self._omega: self._omega[key] = self.accepted_solid_angle(g, g["frames"][i], G["S"][s], n=400)
+                out["omega"][s] = self._omega[key]
             env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(self.gpu), MCGPU_GEOM_FILE=str(rd / "geom.bin"), MCGPU_HIST_FILE=str(rd / "hist.bin"), MCGPU_HIST_MAX=str(cap), MCGPU_GRID_DUMP=str(rd / "tally.bin"))
             with open(rd / "log.txt", "w") as lf: r = subprocess.run([str(self.exe), str(rd / "run.in")], cwd=rd, env=env, stdout=lf, stderr=subprocess.STDOUT)
             if r.returncode != 0 or not (rd / "hist.bin").exists(): raise RuntimeError(f"MC-GPU failed (rc {r.returncode}); see {rd / 'log.txt'}:\n" + (rd / "log.txt").read_text()[-1500:])
