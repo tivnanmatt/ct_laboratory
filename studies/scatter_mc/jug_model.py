@@ -20,6 +20,7 @@ from ct_laboratory.physics.xray.scatter.monte_carlo import TissueModel, TISSUES,
 
 p = argparse.ArgumentParser(); p.add_argument("--data", required=True); p.add_argument("--out", required=True); p.add_argument("--mc_hist", type=float, default=2e9)
 p.add_argument("--n_slot", type=int, default=33); p.add_argument("--rots", default=""); p.add_argument("--save_rot", type=int, default=46)
+p.add_argument("--variants", default="N,P"); p.add_argument("--save_scatter", action="store_true", help="keep the scatter signal of every rotation (for jug_recon.py)")
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True); dev = "cuda"; t00 = time.time()
 def log(*s): print(f"[{time.time() - t00:6.0f}s]", *s, flush=True)
 E = np.arange(1.0, 131.0, 2.0); edges = np.arange(0.0, 132.0, 2.0); NAMES = list(TISSUES); WI = NAMES.index("water")
@@ -27,6 +28,9 @@ MU_REF = 0.020114105194807053                                                   
 GOS = {"Gd": 0.8302, "O": 0.0845, "S": 0.0853}; CSI = {"Cs": 0.5115, "I": 0.4885}
 VARIANTS = {"N": dict(kvp=120.0, al=2.5, w=0.0, det=GOS, rho_det=7.32, t_det=0.5, label="nominal: 120 kVp, 2.5 mm Al, 0.5 mm GOS"),
             "P": dict(kvp=130.06, al=14.91, w=0.029, det=CSI, rho_det=4.51, t_det=0.6, label="pipeline fit: 130 kVp, 14.9 mm Al, 29 um W, 0.6 mm CsI")}
+
+
+VARIANTS = {n: VARIANTS[n] for n in a.variants.split(",")}; allys = {}
 
 
 def spectrum(v):
@@ -107,6 +111,7 @@ for ri, r in enumerate(rots):
         mv = mcv_of_view.to(dev); ys = torch.where(mv[:, None] >= 0, ys_mc[mv.clamp_min(0)], torch.zeros(1, device=dev)).reshape(-1)
         model[n] = -torch.log(T.clamp_min(1e-9)); model[n + "+S"] = -torch.log((T + ys).clamp_min(1e-9))
         log(f"rot {r} {n}: scatter signal (air = 1): mean over object rays {float(ys[(Lw > 50) & wv].mean()):.4f}, max {float(ys.max()):.4f} | MC {nrun} x {a.mc_hist / nrun:.0e} in {time.time() - tm:.0f} s, bandwidths {cv[0][:3]}, scatter/primary in the object (median) {float((ys / T)[(Lw > 50) & wv].median()):.3f}")
+        if a.save_scatter: allys[(r, n)] = ys.cpu()
         if r == a.save_rot: keep["ys_" + n] = ys.cpu(); keep["T_" + n] = T.cpu()
     obj = wv & (L.sum(0) > 1.0); air = wv & (L.sum(0) < 0.05)
     for n, lmod in model.items():
@@ -118,4 +123,4 @@ for ri, r in enumerate(rots):
     if r == a.save_rot: keep.update(lm=lm.cpu(), w=wv.cpu(), Lw=Lw.cpu(), Lo=Lo.cpu(), **{"l_" + n: v.cpu() for n, v in model.items()})
     del P, L; torch.cuda.empty_cache()
 res["lbins"] = lb.tolist(); json.dump(res, open(os.path.join(a.out, "jug_model.json"), "w"), indent=1)
-torch.save(dict(keep=keep, view_module=d["view_module"], view_source=d["view_source"], n_u=n_u, n_v=n_v, save_rot=a.save_rot, res=res), os.path.join(a.out, "jug_model.pt")); log("done")
+torch.save(dict(keep=keep, view_module=d["view_module"], view_source=d["view_source"], n_u=n_u, n_v=n_v, save_rot=a.save_rot, res=res, ys=allys, jug=torch.as_tensor(jug)), os.path.join(a.out, "jug_model.pt")); log("done")
