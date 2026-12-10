@@ -22,6 +22,7 @@ p = argparse.ArgumentParser(); p.add_argument("stage"); p.add_argument("--case",
 p.add_argument("--n_source", type=int, default=50); p.add_argument("--kvp", type=float, default=120.0); p.add_argument("--al_mm", type=float, default=2.5); p.add_argument("--gos_mm", type=float, default=0.5)
 p.add_argument("--photons", type=float, default=2.3e6, help="detected photons per ray in air per source (128 mAs per rotation / 200 sources * 3.6e6)")
 p.add_argument("--low", type=float, default=2e8); p.add_argument("--high", type=float, default=2e10); p.add_argument("--z_mm", type=float, default=None, help="world z of the detector plane inside the volume (default: centre)")
+p.add_argument("--iters", type=int, default=100); p.add_argument("--tomo_hist", type=float, default=5e8); p.add_argument("--lr", type=float, default=0.05); p.add_argument("--block", type=int, default=4); p.add_argument("--panels", default="unlit", help="unlit: modules outside the primary fan (pure scatter, measurable); all: scatter on every module (assumes the primary is separated)"); p.add_argument("--tag", default="tomo")
 p.add_argument("--fov", type=float, default=420.0); p.add_argument("--no_seg", action="store_true")
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True); dev = "cuda"; t00 = time.time()
 def log(*s): print(f"[{time.time() - t00:6.0f}s]", *s, flush=True)
@@ -162,5 +163,47 @@ def orders():
         torch.save(dict(prim=prim.cpu(), slot=est.slot.cpu(), src=est.src.cpu(), flip=est.flip.cpu(), air=float(q_air.sum()), **{"o_" + kk: v.cpu() for kk, v in f.items()}), os.path.join(a.out, "orders.pt")); json.dump(out, open(os.path.join(a.out, "orders.json"), "w"), indent=1, default=float)
 
 
+def tomo():
+    """Scatter tomography (after Geva et al. 2018): density of the irradiated slab from PURE SCATTER, i.e. the signal of the modules outside each
+    source's primary fan, by stochastic gradient descent through the Monte Carlo scatter model (path-score gradient).
+    Unknown: one 2D density image (constant over the slab |z| < 15 mm) inside the body outline, material = soft tissue everywhere (no knowledge of
+    lung or bone).  Known: the body outline, everything outside the outline (couch) and the anatomy outside the slab."""
+    from ct_laboratory.physics.xray.scatter.monte_carlo.model import path_score_backproject
+    from ct_laboratory.physics.xray.scatter.monte_carlo.mcgpu import ring_panels
+    s = setup(a.tomo_hist); mc = s["mc"]; sysm = s["system"](mc); k_true, rho_true, v = s["k"], s["rho"], s["vox"]; nx, ny, nz = rho_true.shape; spec = mc.air_spectrum(dev)[0].cpu().numpy()
+    G = ring_panels(s["views"], s["pairs"]); ns, npan = G["view_of"].shape; BU, BV = 8, 2; fu, fv = RING["n_u"] // BU, RING["n_v"] // BV; nb = ns * npan * BU * BV
+    def counts(rec, sel):                                                             # scattered photons per bin of the modules OUTSIDE the primary fan
+        m = ((rec["view"] < 0) | (a.panels == "all")) & sel; idx = ((rec["src"][m] * npan + rec["panel"][m]) * BU + rec["iu"][m] // fu) * BV + rec["iv"][m] // fv
+        return torch.zeros(nb, device=dev).index_add_(0, idx, torch.ones(len(idx), device=dev)), m, idx
+    def run(k, r, hist, seed): return mc.mc.run(k, r, s["M"], s["b"], s["views"], s["pairs"], E, spec, histories=hist, seed=seed, tag=a.tag, keep_tally=False)
+    # --- data: expected scatter of the true object (10 runs of 1e9)
+    meas = 0.0; hps = 0.0
+    for r in range(10): L = run(k_true, rho_true, 1e9, 5001 + r); c, _, _ = counts(L["rec"], torch.ones_like(L["rec"]["view"], dtype=torch.bool)); meas = meas + c * L["weight"]; hps += L["histories_per_source"]
+    meas = meas / hps; use = meas > 0.2 * meas[meas > 0].median(); log("data:", int(use.sum()), "bins, mean", float(meas[use].mean() * hps), "photons per bin in the reference")
+    # --- unknowns
+    z = (torch.arange(nz, device=dev) - (nz - 1) / 2) * v; slab = z.abs() < 15; truth2d = rho_true[:, :, slab].mean(2); from scipy import ndimage
+    body = torch.as_tensor(ndimage.binary_fill_holes(ndimage.binary_opening((truth2d > 0.5).cpu().numpy(), iterations=2)), device=dev); lab, n = ndimage.label(body.cpu().numpy())
+    body = torch.as_tensor(lab == (1 + np.argmax(ndimage.sum(body.cpu().numpy(), lab, range(1, n + 1)))), device=dev); body = torch.as_tensor(ndimage.binary_dilation(body.cpu().numpy(), iterations=1), device=dev)
+    soft = list(TISSUES).index("soft_tissue"); k_mod = k_true.clone(); k_mod[:, :, slab] = torch.where(body[:, :, None], torch.full_like(k_mod[:, :, slab], soft), k_mod[:, :, slab])
+    B = a.block; up = lambda c: c.repeat_interleave(B, 0).repeat_interleave(B, 1)[:nx, :ny]; bodyc = F.avg_pool2d(body.float()[None, None], B, ceil_mode=True)[0, 0] > 0.25; truthc = up(F.avg_pool2d(truth2d[None, None], B, ceil_mode=True)[0, 0])
+    thc = torch.zeros_like(bodyc, dtype=torch.float32); mom = torch.zeros_like(thc); hist_log = []; snaps = {}       # unknowns: log density on B x B voxel blocks (the per-voxel path-score gradient is too noisy to drive single voxels)
+    def volume(th): r = rho_true.clone(); r[:, :, slab] = torch.where(body[:, :, None], torch.exp(th)[:, :, None].expand(-1, -1, int(slab.sum())), r[:, :, slab]); return r.clamp(0.0012, 3.0)
+    for it in range(a.iters + 1):
+        theta = up(thc); rho = volume(theta); t0 = time.time(); L = run(k_mod, rho, a.tomo_hist, 9001 + it); rec = L["rec"]; half = torch.arange(len(rec["view"]), device=dev) % 2 == 0; c = 2 * L["weight"] / L["histories_per_source"]
+        KA, mA, iA = counts(rec, half); KB, mB, iB = counts(rec, ~half); rA = torch.where(use, (KA * c - meas) / meas.clamp_min(1e-30), torch.zeros_like(meas)); rB = torch.where(use, (KB * c - meas) / meas.clamp_min(1e-30), torch.zeros_like(meas))
+        loss = float((rA * rB).sum() / use.sum()); err = float(((torch.exp(theta) - truth2d)[body] ** 2).mean().sqrt()); bias = float((torch.exp(theta) - truth2d)[body].mean()); errc = float(((torch.exp(theta) - truthc)[body] ** 2).mean().sqrt())
+        hist_log.append(dict(it=it, loss=loss, rmse=err, rmse_block=errc, bias=bias, sec=time.time() - t0)); log(hist_log[-1])
+        if it % 10 == 0 or it == a.iters: snaps[it] = torch.exp(theta).cpu().clone(); torch.save(dict(snaps=snaps, truth=truth2d.cpu(), truthc=truthc.cpu(), body=body.cpu(), log=hist_log, hu=s["hu"][:, :, slab].mean(2).cpu(), vox=v), os.path.join(a.out, a.tag + ".pt"))
+        if it == a.iters: break
+        # cross-fitted gradient: the residual of one half weights the path scores of the other half (unbiased for the squared residual)
+        w = torch.zeros(len(half), device=dev); gA = rA / meas.clamp_min(1e-30) * c / use.sum(); gB = rB / meas.clamp_min(1e-30) * c / use.sum(); w[mA] = gB[iA]; w[mB] = gA[iB]
+        g = path_score_backproject(rec, w, k_mod, rho, s["M"], s["b"], L["S"], mc.tissue_mu_rho); gth = (g * rho)[:, :, slab].sum(2) * body
+        gc = F.avg_pool2d(gth[None, None], B, ceil_mode=True)[0, 0] * B * B * bodyc; mom = 0.8 * mom + gc; lr = a.lr * (0.2 ** (it / a.iters))
+        thc = thc - lr * mom / mom[bodyc].pow(2).mean().sqrt().clamp_min(1e-30)                           # one global step size: no per-unknown normalisation of a noisy gradient
+        sm = F.avg_pool2d((thc * bodyc)[None, None], 3, 1, 1)[0, 0] / F.avg_pool2d(bodyc.float()[None, None], 3, 1, 1)[0, 0].clamp_min(1e-6)
+        thc = (torch.where(bodyc, 0.97 * thc + 0.03 * sm, thc)).clamp(math.log(0.02), math.log(2.5))
+    log("tomo done")
+
+
 if __name__ == "__main__":
-    dict(prep=prep, sim=sim, grad=grad, orders=orders)[a.stage]()
+    dict(prep=prep, sim=sim, grad=grad, orders=orders, tomo=tomo)[a.stage]()
