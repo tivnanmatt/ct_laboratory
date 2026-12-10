@@ -32,3 +32,26 @@ reference is needed.
 
 Limits: one patient, one rotation at mid-chest, 3 mm tissue model, single-slice FBP, no beam-hardening correction, spectrum and
 filtration not final, model not validated on measured data.
+
+## Reconstruction with scatter inside the measurement model (one rotation)
+
+    python recon_gate.py --prep prep.pt --out OUT          times each piece once (Monte Carlo run, path gradient, projector pair)
+    python recon.py --prep prep.pt --runs OUT/runs.pt --out OUT2
+    python figure_recon.py --out OUT2
+
+Data: polyenergetic primary + the pooled high-count scatter, no noise. The model-based reconstructions fit a density image (3 mm, 12-slice
+slab) by Gauss-Newton with Poisson weights; the tissue class of each voxel follows the current image by HU thresholds. In `poly_mc` the
+scatter term is simulated from the current image with 2e8 histories, smoothed, and renewed every outer iteration (4 in total); outside the
+slab the Monte Carlo object repeats the slab.
+
+| Reconstruction | Soft tissue mean error (HU) | Soft tissue rms error (HU) | Seconds (RTX 4090) |
+|---|---|---|---|
+| Ramp FBP of -log(data) | -178 | 183 | 0.4 |
+| Model-based, polyenergetic, no scatter term | -173 | 176 | 26 |
+| Model-based, low-count Monte Carlo scatter inside the model | +4 | 15 | 82 (after the row above) |
+| Model-based, true scatter given | 0 | 14 | 26 |
+
+Timing pieces: Monte Carlo run 10.6 s, gradient along the logged paths 0.6 s, projector pair 0.03 s on the 3 mm slab and 0.17 s on the
+512 x 512 x 20 trial grid. The likelihood gradient that goes through the scatter term is 12 % of the primary gradient in norm and nearly
+parallel to it (cosine 0.90); the reconstruction above renews the scatter between Gauss-Newton solves and does not use that gradient.
+Limits: same 3 mm grid for object and reconstruction, no noise, one rotation.
