@@ -146,5 +146,21 @@ def grad():
     torch.save(dict(gsum=gsum.cpu(), g_all=g_all.cpu(), rho=rho.cpu(), k=k.cpu(), hu=hu.cpu(), vox=v), os.path.join(a.out, "grad.pt")); json.dump(out, open(os.path.join(a.out, "grad.json"), "w"), indent=1, default=float); log("grad done")
 
 
+def orders():
+    """scatter field split by number of scatter events (1, 2, 3, 4 or more) and, for single scatter, Compton / Rayleigh"""
+    s = setup(1e9); mc, xb = s["mc"], s["xb"]; sysm = s["system"](mc); mc.set_object(s["k"], s["rho"], s["M"], s["b"]); nview = s["views"].shape[0]; shp = (nview, RING["n_u"], RING["n_v"]); est = mc.estimator
+    with torch.no_grad():
+        q_air = mc.air_spectrum(dev)[0]; qp = sysm.object_attenuator(sysm.filter_op(sysm.emission_op(torch.ones(xb.shape[0], 1, len(E), device=dev))), xb)[:, 0]; prim = qp.sum(-1).reshape(shp)
+        spec = q_air.cpu().numpy(); nrun = max(1, int(round(a.high / 1e9))); acc = {}; hps = 0.0
+        for r in range(nrun):
+            L = mc.mc.run(s["k"], s["rho"], s["M"], s["b"], s["views"], s["pairs"], E, spec, histories=1e9, seed=2001 + r, tag="orders", keep_tally=False); rec = L["rec"]; mc.last = L; hps += L["histories_per_source"]
+            sel = {"1": rec["nsc"] == 1, "2": rec["nsc"] == 2, "3": rec["nsc"] == 3, "4+": rec["nsc"] >= 4, "1 Compton": (rec["nsc"] == 1) & (rec["ray"] == 0), "1 Rayleigh": (rec["nsc"] == 1) & (rec["ray"] == 1)}
+            for kk, m in sel.items(): K, _ = mc.histograms(rec, m); acc[kk] = acc.get(kk, 0) + K * L["weight"]
+            log("run", r + 1, "of", nrun)
+        scale = (mc.emitted_photons(dev) * q_air.sum() / hps)[:, None, None]; f = {kk: (est.field(K, (est.sigma_source * 0.25, 4.0, 2.0)) * scale) for kk, K in acc.items()}
+        tot = f["1"] + f["2"] + f["3"] + f["4+"]; out = dict(args=vars(a), share={kk: float(v.sum() / tot.sum()) for kk, v in f.items()}, spr_total=float(tot.sum() / prim.sum()), spr_median_ray=float((tot / prim).median())); log(out)
+        torch.save(dict(prim=prim.cpu(), slot=est.slot.cpu(), src=est.src.cpu(), flip=est.flip.cpu(), air=float(q_air.sum()), **{"o_" + kk: v.cpu() for kk, v in f.items()}), os.path.join(a.out, "orders.pt")); json.dump(out, open(os.path.join(a.out, "orders.json"), "w"), indent=1, default=float)
+
+
 if __name__ == "__main__":
-    dict(prep=prep, sim=sim, grad=grad)[a.stage]()
+    dict(prep=prep, sim=sim, grad=grad, orders=orders)[a.stage]()
