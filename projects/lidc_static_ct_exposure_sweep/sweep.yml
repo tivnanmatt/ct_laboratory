@@ -1,0 +1,23 @@
+# The same exposure sweep as 2_simulate_reconstruct.py, as a pipeline configuration (this is how cohort runs are launched):
+#     ctlab pipeline run /demo/sweep.yml           writes /work/pipeline/<case>/metrics.json and DICOM images per exposure
+# Add case IDs to `cases` (or point it at a text file, one ID per line) to run more patients; finished cases are skipped on a re-run.
+study: demo_exposure_sweep
+inputs_dir: /app/inputs
+output:
+  dir: /work/pipeline
+  save: [metrics, images]          # any of: metrics, images (DICOM), sinograms
+cases: [valid_1001_a_1]
+image_dataset:
+  class: ct_laboratory.pipeline.image_datasets.CTRate
+  params: {split: valid, fov_mm: 384, slice_mm: 1.5, local_root: /data/ct-rate/hf, inputs_dir: /work/pipeline}
+simulator:
+  class: ct_laboratory.pipeline.simulators.StaticCTPoisson
+  params: {n_source: 240, mAs_per_rotation: [16, 4, 1, 0.25, 0.0625, 0.015625]}
+reconstructor:
+  class: ct_laboratory.pipeline.reconstructors.PLSPCG
+  params: {iters: 24, beta: 240.1, preconditioner: zernike}
+metrics:
+  - {class: ct_laboratory.pipeline.metrics.RMSE,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.PSNR,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.SSIM,  params: {window_hu: [-1350, 150]}}
+  - {class: ct_laboratory.pipeline.metrics.CTCLIPZeroShot}

@@ -1,0 +1,8 @@
+arm,p_nodule,n_boxes_score_0.5,reference_box1_score,reference_box2_score,reference_box3_score,reference_box4_score,reference_box5_score
+reference,0.9951,4,0.9951,0.9936,0.9672,0.6151,0.4688
+static_mAs16,0.9881,4,0.9881,0.9860,0.6905,0.0000,0.4075
+static_mAs4,0.9881,4,0.9881,0.9853,0.6859,0.0000,0.4797
+static_mAs1,0.9874,3,0.9874,0.9874,0.7633,0.0000,0.4627
+static_mAs0.25,0.9876,5,0.9876,0.9812,0.7249,0.0000,0.7700
+static_mAs0.0625,0.9863,3,0.9820,0.9863,0.4118,0.0000,0.7923
+static_mAs0.015625,0.9936,6,0.9936,0.9420,0.8603,0.0000,0.8256

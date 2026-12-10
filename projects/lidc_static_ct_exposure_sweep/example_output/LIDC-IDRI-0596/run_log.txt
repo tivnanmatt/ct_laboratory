@@ -1,0 +1,72 @@
+
+===== 1_preprocess.py =====
+LIDC-IDRI-0596: 512 x 512 x 267 voxels, pixel 0.596 mm, slice 1.25 mm, 120 kVp, GE MEDICAL SYSTEMS BONE
+after crop to 384 mm and 1.5 mm slices: (645, 645, 222), spacing [0.595, 0.595, 1.5] mm
+reference image: (512, 512, 222), spacing (0.75, 0.75, 1.5) mm
+findings (labels): ['Lung nodule']
+MONAI detector: this patient is in its validation set
+  ground-truth nodule: 11.6 mm, marked by 4 of 4 readers, malignancy 3/5, subtlety 4/5, voxel [162, 335, 176]
+  ground-truth nodule:  6.0 mm, marked by 3 of 4 readers, malignancy 3/5, subtlety 4/5, voxel [130, 177, 153]
+wrote /work/LIDC-IDRI-0596/preprocess.json
+
+===== 2_simulate_reconstruct.py =====
+/demo/lidc.py:39: ResourceWarning: unclosed file <_io.TextIOWrapper name='/demo/lidc_monai_detector_split.csv' mode='r' encoding='utf-8'>
+  s = {r["monai_detector_fold0"] for r in csv.DictReader(open(table)) if r["patient"] == case}
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+forward projection: 38 rotations x 240 sources x 30 modules x 1,024 pixels in 6 s
+static_mAs16       I0    240000  recon    1 s  RMSE   64.1 HU  PSNR  27.4 dB  SSIM 0.558
+static_mAs4        I0     60000  recon    1 s  RMSE   64.9 HU  PSNR  27.3 dB  SSIM 0.550
+static_mAs1        I0     15000  recon    1 s  RMSE   68.1 HU  PSNR  26.9 dB  SSIM 0.521
+static_mAs0.25     I0      3750  recon    0 s  RMSE   84.0 HU  PSNR  25.0 dB  SSIM 0.434
+static_mAs0.0625   I0       938  recon    1 s  RMSE  148.1 HU  PSNR  20.1 dB  SSIM 0.278
+static_mAs0.015625 I0       234  recon    1 s  RMSE  227.8 HU  PSNR  16.4 dB  SSIM 0.128
+wrote /work/LIDC-IDRI-0596/image_quality.json
+
+===== 3_ctclip.py =====
+reference            CT-CLIP P(lung nodule) = 0.527
+static_mAs16         CT-CLIP P(lung nodule) = 0.612
+static_mAs4          CT-CLIP P(lung nodule) = 0.614
+static_mAs1          CT-CLIP P(lung nodule) = 0.599
+static_mAs0.25       CT-CLIP P(lung nodule) = 0.586
+static_mAs0.0625     CT-CLIP P(lung nodule) = 0.606
+static_mAs0.015625   CT-CLIP P(lung nodule) = 0.638
+wrote /work/LIDC-IDRI-0596/ctclip.csv
+
+===== 4_monai_detector.py =====
+reference            highest box score 0.995   boxes >= 0.5: 4   reference boxes re-found: 1.00, 0.99, 0.97, 0.62, 0.47
+static_mAs16         highest box score 0.988   boxes >= 0.5: 4   reference boxes re-found: 0.99, 0.99, 0.69, 0.00, 0.41
+static_mAs4          highest box score 0.988   boxes >= 0.5: 4   reference boxes re-found: 0.99, 0.99, 0.69, 0.00, 0.48
+static_mAs1          highest box score 0.987   boxes >= 0.5: 3   reference boxes re-found: 0.99, 0.99, 0.76, 0.00, 0.46
+static_mAs0.25       highest box score 0.988   boxes >= 0.5: 5   reference boxes re-found: 0.99, 0.98, 0.72, 0.00, 0.77
+static_mAs0.0625     highest box score 0.986   boxes >= 0.5: 3   reference boxes re-found: 0.98, 0.99, 0.41, 0.00, 0.79
+static_mAs0.015625   highest box score 0.994   boxes >= 0.5: 6   reference boxes re-found: 0.99, 0.94, 0.86, 0.00, 0.83
+wrote /work/LIDC-IDRI-0596/monai_detector.csv, monai_detector.json
+
+===== 5_nvreason.py =====
+[transformers] The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+Loading weights:   0%|          | 0/1103 [00:00<?, ?it/s]Loading weights:   0%|          | 1/1103 [00:00<03:57,  4.64it/s]Loading weights:   5%|▍         | 54/1103 [00:00<00:04, 209.92it/s]Loading weights:  10%|▉         | 107/1103 [00:00<00:03, 324.50it/s]Loading weights:  15%|█▍        | 161/1103 [00:00<00:02, 396.83it/s]Loading weights:  20%|██        | 221/1103 [00:00<00:01, 456.83it/s]Loading weights:  25%|██▍       | 274/1103 [00:00<00:01, 472.54it/s]Loading weights:  29%|██▉       | 325/1103 [00:00<00:01, 472.25it/s]Loading weights:  34%|███▍      | 375/1103 [00:00<00:01, 462.20it/s]Loading weights:  38%|███▊      | 423/1103 [00:01<00:01, 456.56it/s]Loading weights:  83%|████████▎ | 918/1103 [00:01<00:00, 1753.84it/s]Loading weights: 100%|██████████| 1103/1103 [00:01<00:00, 899.07it/s]
+reference            NV-Reason-CT P(lung nodule) = 1.000   (46 s)
+static_mAs16         NV-Reason-CT P(lung nodule) = 1.000   (18 s)
+static_mAs4          NV-Reason-CT P(lung nodule) = 1.000   (18 s)
+static_mAs1          NV-Reason-CT P(lung nodule) = 1.000   (18 s)
+static_mAs0.25       NV-Reason-CT P(lung nodule) = 1.000   (18 s)
+static_mAs0.0625     NV-Reason-CT P(lung nodule) = 1.000   (18 s)
+static_mAs0.015625   NV-Reason-CT P(lung nodule) = 1.000   (18 s)
+wrote /work/LIDC-IDRI-0596/nvreason.csv, nvreason_reports.json
+
+===== 7_lidc_metrics.py =====
+LIDC-IDRI-0596: 2 ground-truth nodules: #1 12 mm, 4 readers, malignancy 3; #2 6 mm, 3 readers, malignancy 3
+image                RMSE   SSIM  CT-CLIP NV-Reason  FP  detector score (contrast / noise) per nodule
+reference             0.0  1.000    0.527     1.000   2  1.00  0.99
+static_mAs16         64.1  0.558    0.612     1.000   2  0.99 (11.2)  0.99 (10.1)
+static_mAs4          64.9  0.550    0.614     1.000   2  0.99 (11.0)  0.99 (10.0)
+static_mAs1          68.1  0.521    0.599     1.000   1  0.99 (10.4)  0.99 (9.7)
+static_mAs0.25       84.0  0.434    0.586     1.000   3  0.99 (8.5)  0.98 (9.3)
+static_mAs0.0625    148.1  0.278    0.607     1.000   1  0.98 (4.7)  0.99 (7.0)
+static_mAs0.015625  227.8  0.128    0.638     1.000   4  0.99 (2.3)  0.94 (3.2)
+wrote /work/LIDC-IDRI-0596/metrics.json, metrics_images.csv, metrics_nodules.csv
+
+===== 8_lidc_figure.py =====
+wrote /work/LIDC-IDRI-0596/lidc_summary.png
+
+volumes deleted; metrics are in /work/LIDC-IDRI-0596

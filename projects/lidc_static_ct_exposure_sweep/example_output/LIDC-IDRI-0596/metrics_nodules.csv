@@ -1,0 +1,15 @@
+case,monai_detector_split,image,mAs_per_rotation,nodule,diameter_mm,n_readers,malignancy,subtlety,texture,detector_score,detected,local_rmse_hu,contrast_hu,cnr
+LIDC-IDRI-0596,validation,reference,,1,11.6,4,3.0,4.5,5.0,0.9951,1,0.0,578.8,
+LIDC-IDRI-0596,validation,reference,,2,6.0,3,3.0,4.0,5.0,0.9936,1,0.0,721.5,
+LIDC-IDRI-0596,validation,static_mAs16,16.0,1,11.6,4,3.0,4.5,5.0,0.9881,1,50.2,544.5,11.16
+LIDC-IDRI-0596,validation,static_mAs16,16.0,2,6.0,3,3.0,4.0,5.0,0.9860,1,61.5,617.1,10.06
+LIDC-IDRI-0596,validation,static_mAs4,4.0,1,11.6,4,3.0,4.5,5.0,0.9881,1,50.9,544.2,10.99
+LIDC-IDRI-0596,validation,static_mAs4,4.0,2,6.0,3,3.0,4.0,5.0,0.9853,1,61.8,615.5,9.99
+LIDC-IDRI-0596,validation,static_mAs1,1.0,1,11.6,4,3.0,4.5,5.0,0.9874,1,53.5,542.5,10.40
+LIDC-IDRI-0596,validation,static_mAs1,1.0,2,6.0,3,3.0,4.0,5.0,0.9874,1,63.2,612.2,9.72
+LIDC-IDRI-0596,validation,static_mAs0.25,0.25,1,11.6,4,3.0,4.5,5.0,0.9876,1,64.8,538.4,8.47
+LIDC-IDRI-0596,validation,static_mAs0.25,0.25,2,6.0,3,3.0,4.0,5.0,0.9812,1,68.1,631.9,9.30
+LIDC-IDRI-0596,validation,static_mAs0.0625,0.0625,1,11.6,4,3.0,4.5,5.0,0.9820,1,119.5,558.2,4.72
+LIDC-IDRI-0596,validation,static_mAs0.0625,0.0625,2,6.0,3,3.0,4.0,5.0,0.9863,1,85.9,603.5,7.04
+LIDC-IDRI-0596,validation,static_mAs0.015625,0.015625,1,11.6,4,3.0,4.5,5.0,0.9936,1,256.7,597.7,2.33
+LIDC-IDRI-0596,validation,static_mAs0.015625,0.015625,2,6.0,3,3.0,4.0,5.0,0.9420,1,179.1,572.8,3.21

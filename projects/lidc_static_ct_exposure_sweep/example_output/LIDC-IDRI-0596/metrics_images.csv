@@ -1,0 +1,8 @@
+case,monai_detector_split,image,mAs_per_rotation,rmse_hu,psnr_db,ssim,ctclip_p_lung_nodule,nvreason_p_lung_nodule,monai_highest_box_score,sensitivity,false_positives
+LIDC-IDRI-0596,validation,reference,,,,,0.5267,1,0.9951,1,2
+LIDC-IDRI-0596,validation,static_mAs16,16,64.07,27.39,0.5583,0.6118,1,0.9881,1,2
+LIDC-IDRI-0596,validation,static_mAs4,4,64.87,27.28,0.55,0.6136,1,0.9881,1,2
+LIDC-IDRI-0596,validation,static_mAs1,1,68.12,26.86,0.5208,0.5986,1,0.9874,1,1
+LIDC-IDRI-0596,validation,static_mAs0.25,0.25,84.02,25.03,0.4338,0.5859,1,0.9876,1,3
+LIDC-IDRI-0596,validation,static_mAs0.0625,0.0625,148.1,20.11,0.2783,0.6065,1,0.9863,1,1
+LIDC-IDRI-0596,validation,static_mAs0.015625,0.01562,227.8,16.37,0.1277,0.6381,1,0.9936,1,4

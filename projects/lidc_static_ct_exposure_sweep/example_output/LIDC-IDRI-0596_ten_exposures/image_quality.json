@@ -1,0 +1,92 @@
+{
+ "static_mAs16": {
+  "mAs_per_rotation": 16.0,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 240000.0,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 64.06628340482712,
+  "psnr_db": 27.38923457004258,
+  "ssim": 0.5582515597343445
+ },
+ "static_mAs4": {
+  "mAs_per_rotation": 4.0,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 60000.0,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 64.8671742528677,
+  "psnr_db": 27.281325589432548,
+  "ssim": 0.5499858260154724
+ },
+ "static_mAs1": {
+  "mAs_per_rotation": 1.0,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 15000.0,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 68.12301836907864,
+  "psnr_db": 26.85594753564463,
+  "ssim": 0.5207651853561401
+ },
+ "static_mAs0.25": {
+  "mAs_per_rotation": 0.25,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 3750.0,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 84.01955477893353,
+  "psnr_db": 25.034217663630862,
+  "ssim": 0.43376561999320984
+ },
+ "static_mAs0.0625": {
+  "mAs_per_rotation": 0.0625,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 937.5,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 148.14333245158195,
+  "psnr_db": 20.108182985433242,
+  "ssim": 0.27829545736312866
+ },
+ "static_mAs0.015625": {
+  "mAs_per_rotation": 0.015625,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 234.375,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 227.82491147518158,
+  "psnr_db": 16.369800977236224,
+  "ssim": 0.12767337262630463
+ },
+ "static_mAs0.00390625": {
+  "mAs_per_rotation": 0.00390625,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 58.59375,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 333.62482488155365,
+  "psnr_db": 13.056658004392744,
+  "ssim": 0.06395859271287918
+ },
+ "static_mAs0.000976562": {
+  "mAs_per_rotation": 0.0009765625,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 14.6484375,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 427.22247540950775,
+  "psnr_db": 10.90874333958142,
+  "ssim": 0.04163103923201561
+ },
+ "static_mAs0.000244141": {
+  "mAs_per_rotation": 0.000244140625,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 3.662109375,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 540.8191680908203,
+  "psnr_db": 8.860783665617069,
+  "ssim": 0.024089260026812553
+ },
+ "static_mAs6.10352e-05": {
+  "mAs_per_rotation": 6.103515625e-05,
+  "reconstruction": "fbp",
+  "photons_per_pixel_in_air": 0.91552734375,
+  "reconstruction_s": 0.5,
+  "rmse_hu": 584.1238796710968,
+  "psnr_db": 8.191725959678802,
+  "ssim": 0.01725875400006771
+ }
+}
