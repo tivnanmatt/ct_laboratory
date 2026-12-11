@@ -4,7 +4,7 @@
   detector   n_module flat modules (regular polygon) at module_radius, n_u x n_v pixels each
   each source lights the modules_per_source modules opposite it
   the table steps step_slices slices between rotations; one rotation sees a window of win_slices slices
-Sources and detector rows are coplanar (z = 0 is the detector mid-plane).
+Sources sit at z = 0.  Optional ring keys: module_z_offset (detector mid-plane, default 0 = coplanar) and z_center (centre of the slice window, default 0).
 """
 import math
 import torch
@@ -17,7 +17,7 @@ SCAN = dict(dz=1.5, win_slices=20, step_slices=6)
 
 def ring_views(n_source, ring=RING, device="cuda"):
     S, C, R, mask = build_uniform_static_3d_geometry(n_source=n_source, source_radius=ring["source_radius"], source_z_offset=0.0, n_module=ring["n_module"],
-                                                    module_radius=ring["module_radius"], module_z_offset=0.0, modules_per_source=ring["modules_per_source"], device=torch.device("cpu"))
+                                                    module_radius=ring["module_radius"], module_z_offset=float(ring.get("module_z_offset", 0.0)), modules_per_source=ring["modules_per_source"], device=torch.device("cpu"))
     return views_from_module_orientations(S, C, R, ring["pitch_u"], ring["pitch_v"], ring["n_u"], ring["n_v"], source_module_mask=mask, device=device)
 
 
@@ -44,7 +44,7 @@ class StepShootRing:
 
     def __init__(self, n_x, n_y, n_z, dx, dy, n_source, ring=RING, scan=SCAN, device="cuda", mask=None):
         M = torch.diag(torch.tensor([dx, dy, scan["dz"]], dtype=torch.float32))
-        b = torch.tensor([-(n_x - 1) / 2 * dx, -(n_y - 1) / 2 * dy, -(scan["win_slices"] - 1) / 2 * scan["dz"]], dtype=torch.float32)
+        b = torch.tensor([-(n_x - 1) / 2 * dx, -(n_y - 1) / 2 * dy, -(scan["win_slices"] - 1) / 2 * scan["dz"] + float(ring.get("z_center", 0.0))], dtype=torch.float32)   # z_center: where the window sits in ring coordinates (axial source-detector offset)
         views, self.pairs = ring_views(n_source, ring, device)
         self.P = VoxelProjector3D(n_x, n_y, scan["win_slices"], M, b, views, device=device, backend="cuda", cache="column", voxel_mask=mask)
         self.n_x, self.n_y, self.n_z = n_x, n_y, n_z
