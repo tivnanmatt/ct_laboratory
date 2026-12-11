@@ -346,6 +346,8 @@ class VoxelProjector3D(Projector3D):
             for k in ("fp_ptr", "fp_idx", "fp_w", "col_ptr", "col_view", "col_trap"):
                 t = getattr(self, k)
                 if t is not None: setattr(op, k, t.cpu().to(device))
+        for k in ("forward_replicas", "forward_replica_mode", "fused_threads", "fused_layout", "back_dtype"):
+            if k in self.__dict__: setattr(op, k, getattr(self, k))                                    # speed options set on this instance
         op.meta = getattr(self, "meta", {}); return op
 
     # ------------------------------------------------------------- save / load
@@ -417,6 +419,23 @@ class VoxelProjector3D(Projector3D):
 
     forward_replicas = 1   # sinogram copies for the fused forward scatter, summed afterwards
     forward_replica_mode = 0   # 0: replica = slice index mod replicas; 1: depth along the ray; 2: slice + depth
+    # speed options of the fused kernels (defaults = the original kernels, identical results):
+    fused_threads = 256        # CUDA block size of the fused kernels (RollingWindowOperator.autotune picks it per GPU)
+    fused_layout = "batch"     # "interleaved": rotations adjacent per pixel inside the kernels (vector loads); converted at the call boundary.
+                               # "back_interleaved": interleaved for the back projection only (forward keeps "batch"; fastest on a 4090, 2026-12-11)
+    back_dtype = torch.float32 # torch.float16: the BACK projection reads its input in fp16 (accumulates in fp32); halves the sinogram traffic
+
+    def _il(self, back: bool) -> bool:
+        return self.fused_layout == "interleaved" or (back and self.fused_layout == "back_interleaved")
+
+    def _fused_opts(self, back: bool = False):
+        return dict(layout=1 if self._il(back) else 0, threads=int(self.fused_threads))
+
+    def _back_input(self, s: torch.Tensor) -> torch.Tensor:
+        """one copy of a [nb, n_pix] chunk into the kernel's input layout / dtype (no copy with the defaults)"""
+        if self._il(True):
+            return torch.empty((s.shape[1], s.shape[0]), device=s.device, dtype=self.back_dtype).copy_(s.t())
+        return s.to(self.back_dtype).contiguous()
 
     def forward_project_batched(self, volumes: torch.Tensor) -> torch.Tensor:
         """``[B, X, Y, Z] -> [B, n_pix]``: the same projector applied to every volume, with each voxel's footprint computed once for the
@@ -426,7 +445,8 @@ class VoxelProjector3D(Projector3D):
             return torch.stack([self.forward(v) for v in volumes])
         out = torch.empty((volumes.shape[0], self.n_pix), device=volumes.device, dtype=torch.float32)
         for b0 in range(0, volumes.shape[0], SF_MAXB):
-            out[b0:b0 + SF_MAXB] = sf_forward_project_3d_col_fused_cuda(volumes[b0:b0 + SF_MAXB], *self._fused_args(), replicas=self.forward_replicas, replica_mode=self.forward_replica_mode, n_pix=self.n_pix)
+            r = sf_forward_project_3d_col_fused_cuda(volumes[b0:b0 + SF_MAXB], *self._fused_args(), replicas=self.forward_replicas, replica_mode=self.forward_replica_mode, n_pix=self.n_pix, **self._fused_opts())
+            out[b0:b0 + SF_MAXB] = r.t() if self._il(False) else r
         return out
 
     def back_project_batched(self, sinograms: torch.Tensor) -> torch.Tensor:
@@ -436,7 +456,7 @@ class VoxelProjector3D(Projector3D):
             return torch.stack([self.back_project(y) for y in sinograms])
         out = torch.empty((sinograms.shape[0], self.n_x, self.n_y, self.n_z), device=sinograms.device, dtype=torch.float32)
         for b0 in range(0, sinograms.shape[0], SF_MAXB):
-            out[b0:b0 + SF_MAXB] = sf_back_project_3d_col_fused_cuda(sinograms[b0:b0 + SF_MAXB], *self._fused_args(), self.n_x, self.n_y, self.n_z, n_pix=self.n_pix)
+            out[b0:b0 + SF_MAXB] = sf_back_project_3d_col_fused_cuda(self._back_input(sinograms[b0:b0 + SF_MAXB]), *self._fused_args(), self.n_x, self.n_y, self.n_z, n_pix=self.n_pix, **self._fused_opts(back=True))
         return out
 
     def forward_project_rolled(self, volume: torch.Tensor, batch: int, z0: int = 0, zstep: int = 1) -> torch.Tensor:
@@ -456,7 +476,8 @@ class VoxelProjector3D(Projector3D):
         out = torch.empty((batch, self.n_pix), device=volume.device, dtype=torch.float32)
         for b0 in range(0, batch, SF_MAXB):
             nb = min(SF_MAXB, batch - b0)
-            out[b0:b0 + nb] = sf_forward_project_3d_col_fused_cuda(volume, *self._fused_args(), batch=nb, nz_win=self.n_z, z0=z0 + b0 * zstep, zstep=zstep, replicas=self.forward_replicas, replica_mode=self.forward_replica_mode, n_pix=self.n_pix)
+            r = sf_forward_project_3d_col_fused_cuda(volume, *self._fused_args(), batch=nb, nz_win=self.n_z, z0=z0 + b0 * zstep, zstep=zstep, replicas=self.forward_replicas, replica_mode=self.forward_replica_mode, n_pix=self.n_pix, **self._fused_opts())
+            out[b0:b0 + nb] = r.t() if self._il(False) else r
         return out
 
     def back_project_rolled(self, sinograms: torch.Tensor, out: torch.Tensor, z0: int = 0, zstep: int = 1) -> torch.Tensor:
@@ -472,7 +493,7 @@ class VoxelProjector3D(Projector3D):
             return out
         for b0 in range(0, sinograms.shape[0], SF_MAXB):
             nb = min(SF_MAXB, sinograms.shape[0] - b0)
-            sf_back_project_3d_col_fused_cuda(sinograms[b0:b0 + nb], *self._fused_args(), self.n_x, self.n_y, self.n_z, out=out, z0=z0 + b0 * zstep, zstep=zstep, n_pix=self.n_pix)
+            sf_back_project_3d_col_fused_cuda(self._back_input(sinograms[b0:b0 + nb]), *self._fused_args(), self.n_x, self.n_y, self.n_z, out=out, z0=z0 + b0 * zstep, zstep=zstep, n_pix=self.n_pix, **self._fused_opts(back=True))
         return out
 
     def back_project(self, sinogram: torch.Tensor) -> torch.Tensor:

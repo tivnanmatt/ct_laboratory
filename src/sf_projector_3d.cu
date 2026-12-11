@@ -55,6 +55,8 @@
 #include <ATen/ATen.h>
 #include <cmath>
 #include <cstdint>
+#include <cuda_fp16.h>
+#include <c10/cuda/CUDAException.h>
 
 #define SF_THREADS 256
 #define VIEW_STRIDE 19
@@ -683,7 +685,23 @@ __device__ __forceinline__ int64_t sf_batch_index(const SFBatchMap& m, int bi, i
     return (int64_t)bi * m.bstride + c * (int64_t)m.zstride + (int64_t)kz;
 }
 
-template <int MAXB>
+// Options of the fused kernels (all off = the original kernels, bit-identical):
+//   IL   interleaved sinogram layout [n_pix, batch] (rotation-minor) instead of [batch, n_pix]: the batch values of one pixel are adjacent,
+//        so the back projection reads them with 16-byte (fp32) / 8-byte (fp16) vector loads, 4 rotations per load.
+//   TS   sinogram element type of the BACK projection input: float or __half (stored fp16, accumulated in fp32).
+//   threads per block: runtime launch parameter (autotuning).
+__device__ __forceinline__ float sf_ld(const float* p) { return __ldg(p); }
+__device__ __forceinline__ float sf_ld(const __half* p) { return __half2float(__ldg(p)); }
+__device__ __forceinline__ float4 sf_ld4(const float* p) { return __ldg(reinterpret_cast<const float4*>(p)); }
+__device__ __forceinline__ float4 sf_ld4(const __half* p)
+{
+    const uint2 r = __ldg(reinterpret_cast<const uint2*>(p));
+    __half2 h0, h1; memcpy(&h0, &r.x, 4); memcpy(&h1, &r.y, 4);
+    const float2 f0 = __half22float2(h0), f1 = __half22float2(h1);
+    return make_float4(f0.x, f0.y, f1.x, f1.y);
+}
+
+template <int MAXB, bool IL>
 __global__ void sf_forward_col_fused_kernel(
     const float* __restrict__ vol, SFBatchMap map, int batch, int nx, int ny, int nz,
     const float* __restrict__ M, const float* __restrict__ b,
@@ -732,18 +750,19 @@ __global__ void sf_forward_col_fused_kernel(
                 int64_t pidx = off + (int64_t)iu * V.nv + iv;
                 if (has_valid && !valid[pidx]) continue;
                 const float wgt = F.amp * wu * wv;
+                float* sp = IL ? sb + pidx * batch : sb + pidx;
 #pragma unroll
                 for (int bi = 0; bi < MAXB; ++bi) {
-                    if (bi < batch && vals[bi] != 0.f) atomicAdd(&sb[(int64_t)bi * n_pix + pidx], vals[bi] * wgt);
+                    if (bi < batch && vals[bi] != 0.f) atomicAdd(IL ? &sp[bi] : &sp[(int64_t)bi * n_pix], vals[bi] * wgt);
                 }
             }
         }
     }
 }
 
-template <int MAXB>
+template <int MAXB, typename TS, bool IL>
 __global__ void sf_back_col_fused_kernel(
-    const float* __restrict__ sino, SFBatchMap map, int batch, int atomic_out, int nx, int ny, int nz,
+    const TS* __restrict__ sino, SFBatchMap map, int batch, int atomic_out, int nx, int ny, int nz,
     const float* __restrict__ M, const float* __restrict__ b,
     const float* __restrict__ views, const int64_t* __restrict__ view_off,
     const uint8_t* __restrict__ valid, int has_valid,
@@ -758,6 +777,7 @@ __global__ void sf_back_col_fused_kernel(
     float cx, cy, cz; sf_voxel_centre(M, b, i, j, k, cx, cy, cz);
     SF_VOXEL_EDGES(M)
     const float fk = (nz > 1) ? (float)k / (float)(nz - 1) : 0.f;
+    const bool vec = IL && (batch % 4 == 0);                                        // 4-wide loads need 4-aligned rows
     float acc[MAXB];
 #pragma unroll
     for (int bi = 0; bi < MAXB; ++bi) acc[bi] = 0.f;
@@ -777,10 +797,23 @@ __global__ void sf_back_col_fused_kernel(
                 int64_t pidx = off + (int64_t)iu * V.nv + iv;
                 if (has_valid && !valid[pidx]) continue;
                 const float wgt = F.amp * wu * wv;
-                const float* sp = sino + pidx;
+                if (IL) {
+                    const TS* sp = sino + pidx * batch;
+                    if (vec) {
 #pragma unroll
-                for (int bi = 0; bi < MAXB; ++bi) {
-                    if (bi < batch) acc[bi] += sp[(int64_t)bi * n_pix] * wgt;
+                        for (int q = 0; q < MAXB / 4; ++q) {
+                            if (4 * q < batch) { const float4 t = sf_ld4(sp + 4 * q); acc[4 * q] += t.x * wgt; acc[4 * q + 1] += t.y * wgt; acc[4 * q + 2] += t.z * wgt; acc[4 * q + 3] += t.w * wgt; }
+                        }
+                    } else {
+#pragma unroll
+                        for (int bi = 0; bi < MAXB; ++bi) { if (bi < batch) acc[bi] += sf_ld(sp + bi) * wgt; }
+                    }
+                } else {
+                    const TS* sp = sino + pidx;
+#pragma unroll
+                    for (int bi = 0; bi < MAXB; ++bi) {
+                        if (bi < batch) acc[bi] += sf_ld(sp + (int64_t)bi * n_pix) * wgt;
+                    }
                 }
             }
         }
@@ -1039,10 +1072,13 @@ torch::Tensor sf_back_project_3d_col_cuda(
 torch::Tensor sf_forward_project_3d_col_fused_cuda(
     torch::Tensor volume, int64_t batch, int64_t nz_win, int64_t z0, int64_t zstep,
     torch::Tensor M, torch::Tensor b, torch::Tensor views, torch::Tensor view_off, torch::Tensor valid,
-    torch::Tensor col_ptr, torch::Tensor col_view, torch::Tensor col_trap, int64_t n_rep, int64_t rep_mode, int64_t n_pix)
+    torch::Tensor col_ptr, torch::Tensor col_view, torch::Tensor col_trap, int64_t n_rep, int64_t rep_mode, int64_t n_pix,
+    int64_t layout, int64_t threads)
 {
     TORCH_CHECK(volume.is_cuda() && volume.dtype() == torch::kFloat32 && volume.is_contiguous(), "volume must be CUDA float32 contiguous");
     TORCH_CHECK(n_rep >= 1, "n_rep must be >= 1");
+    TORCH_CHECK(layout == 0 || layout == 1, "layout must be 0 ([batch, n_pix]) or 1 (interleaved [n_pix, batch])");
+    TORCH_CHECK(threads >= 32 && threads <= 1024 && threads % 32 == 0, "threads must be a multiple of 32 in 32..1024");
     sf_check_common(M, b, views, view_off, valid);
     int64_t nx, ny, nz; SFBatchMap map;
     if (volume.dim() == 4) {
@@ -1056,16 +1092,19 @@ torch::Tensor sf_forward_project_3d_col_fused_cuda(
     TORCH_CHECK(batch >= 1 && batch <= SF_MAXB, "batch must be 1..", SF_MAXB, " per launch (chunk larger batches)");
     sf_check_cols(col_ptr, col_view, col_trap, nx * ny);
     TORCH_CHECK(n_pix > 0, "n_pix must be given (> 0)");
-    auto sino = torch::zeros({n_rep, batch, n_pix}, volume.options());
+    auto sino = layout == 1 ? torch::zeros({n_rep, n_pix, batch}, volume.options()) : torch::zeros({n_rep, batch, n_pix}, volume.options());
     const int64_t total = nx * ny * nz;
-    const int blocks = (int)((total + SF_THREADS - 1) / SF_THREADS);
+    const int nt = (int)threads;
+    const int blocks = (int)((total + nt - 1) / nt);
     const int has_valid = valid.numel() > 0 ? 1 : 0;
-#define SF_FWD_LAUNCH(W) sf_forward_col_fused_kernel<W><<<blocks, SF_THREADS>>>( \
+#define SF_FWD_LAUNCH(W, IL) sf_forward_col_fused_kernel<W, IL><<<blocks, nt>>>( \
         volume.data_ptr<float>(), map, (int)batch, (int)nx, (int)ny, (int)nz, M.data_ptr<float>(), b.data_ptr<float>(), \
         views.data_ptr<float>(), view_off.data_ptr<int64_t>(), has_valid ? valid.data_ptr<uint8_t>() : nullptr, has_valid, \
         col_ptr.data_ptr<int64_t>(), col_view.data_ptr<int32_t>(), reinterpret_cast<const float4*>(col_trap.data_ptr<float>()), \
         sino.data_ptr<float>(), n_pix, (int)n_rep, (int)rep_mode)
-    if (batch <= 4) SF_FWD_LAUNCH(4); else if (batch <= 8) SF_FWD_LAUNCH(8); else SF_FWD_LAUNCH(16);
+    if (layout == 1) { if (batch <= 4) SF_FWD_LAUNCH(4, true); else if (batch <= 8) SF_FWD_LAUNCH(8, true); else SF_FWD_LAUNCH(16, true); }
+    else             { if (batch <= 4) SF_FWD_LAUNCH(4, false); else if (batch <= 8) SF_FWD_LAUNCH(8, false); else SF_FWD_LAUNCH(16, false); }
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
 #undef SF_FWD_LAUNCH
     return n_rep > 1 ? sino.sum(0) : sino.squeeze(0);
 }
@@ -1075,13 +1114,17 @@ torch::Tensor sf_forward_project_3d_col_fused_cuda(
 torch::Tensor sf_back_project_3d_col_fused_cuda(
     torch::Tensor sino, torch::Tensor out, int64_t nx, int64_t ny, int64_t nz_win, int64_t z0, int64_t zstep,
     torch::Tensor M, torch::Tensor b, torch::Tensor views, torch::Tensor view_off, torch::Tensor valid,
-    torch::Tensor col_ptr, torch::Tensor col_view, torch::Tensor col_trap, int64_t n_pix)
+    torch::Tensor col_ptr, torch::Tensor col_view, torch::Tensor col_trap, int64_t n_pix, int64_t layout, int64_t threads)
 {
-    TORCH_CHECK(sino.is_cuda() && sino.dtype() == torch::kFloat32 && sino.is_contiguous() && sino.dim() == 2, "sino must be CUDA float32 contiguous [B, n_pix]");
+    const bool half_in = sino.dtype() == torch::kFloat16;
+    TORCH_CHECK(sino.is_cuda() && (sino.dtype() == torch::kFloat32 || half_in) && sino.is_contiguous() && sino.dim() == 2,
+                "sino must be CUDA float32 or float16 contiguous, [B, n_pix] (layout 0) or [n_pix, B] (layout 1)");
+    TORCH_CHECK(layout == 0 || layout == 1, "layout must be 0 ([batch, n_pix]) or 1 (interleaved [n_pix, batch])");
+    TORCH_CHECK(threads >= 32 && threads <= 1024 && threads % 32 == 0, "threads must be a multiple of 32 in 32..1024");
     sf_check_common(M, b, views, view_off, valid);
     sf_check_cols(col_ptr, col_view, col_trap, nx * ny);
-    const int64_t batch = sino.size(0);
-    TORCH_CHECK(sino.size(1) == n_pix, "sino length does not match the views");
+    const int64_t batch = layout == 1 ? sino.size(1) : sino.size(0);
+    TORCH_CHECK((layout == 1 ? sino.size(0) : sino.size(1)) == n_pix, "sino length does not match the views");
     TORCH_CHECK(batch >= 1 && batch <= SF_MAXB, "batch must be 1..", SF_MAXB, " per launch (chunk larger batches)");
     SFBatchMap map; torch::Tensor vol; int atomic_out;
     if (out.defined() && out.dim() == 3) {
@@ -1089,18 +1132,23 @@ torch::Tensor sf_back_project_3d_col_fused_cuda(
         vol = out; const int64_t n_tot = out.size(2);
         map.bstride = 0; map.zstride = (int)n_tot; map.zdim = (int)n_tot; map.z0 = (int)z0; map.zstep = (int)zstep; atomic_out = 1;
     } else {
-        vol = torch::zeros({batch, nx, ny, nz_win}, sino.options());
+        vol = torch::zeros({batch, nx, ny, nz_win}, sino.options().dtype(torch::kFloat32));
         map.bstride = nx * ny * nz_win; map.zstride = (int)nz_win; map.zdim = (int)nz_win; map.z0 = 0; map.zstep = 0; atomic_out = 0;
     }
     const int64_t total = nx * ny * nz_win;
-    const int blocks = (int)((total + SF_THREADS - 1) / SF_THREADS);
+    const int nt = (int)threads;
+    const int blocks = (int)((total + nt - 1) / nt);
     const int has_valid = valid.numel() > 0 ? 1 : 0;
-#define SF_BACK_LAUNCH(W) sf_back_col_fused_kernel<W><<<blocks, SF_THREADS>>>( \
-        sino.data_ptr<float>(), map, (int)batch, atomic_out, (int)nx, (int)ny, (int)nz_win, M.data_ptr<float>(), b.data_ptr<float>(), \
+#define SF_BACK_LAUNCH(W, TS, IL) sf_back_col_fused_kernel<W, TS, IL><<<blocks, nt>>>( \
+        reinterpret_cast<const TS*>(sino.data_ptr()), map, (int)batch, atomic_out, (int)nx, (int)ny, (int)nz_win, M.data_ptr<float>(), b.data_ptr<float>(), \
         views.data_ptr<float>(), view_off.data_ptr<int64_t>(), has_valid ? valid.data_ptr<uint8_t>() : nullptr, has_valid, \
         col_ptr.data_ptr<int64_t>(), col_view.data_ptr<int32_t>(), reinterpret_cast<const float4*>(col_trap.data_ptr<float>()), \
         vol.data_ptr<float>(), n_pix)
-    if (batch <= 4) SF_BACK_LAUNCH(4); else if (batch <= 8) SF_BACK_LAUNCH(8); else SF_BACK_LAUNCH(16);
+#define SF_BACK_W(TS, IL) { if (batch <= 4) SF_BACK_LAUNCH(4, TS, IL); else if (batch <= 8) SF_BACK_LAUNCH(8, TS, IL); else SF_BACK_LAUNCH(16, TS, IL); }
+    if (half_in) { if (layout == 1) SF_BACK_W(__half, true) else SF_BACK_W(__half, false) }
+    else         { if (layout == 1) SF_BACK_W(float, true) else SF_BACK_W(float, false) }
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+#undef SF_BACK_W
 #undef SF_BACK_LAUNCH
     return vol;
 }
