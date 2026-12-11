@@ -58,6 +58,16 @@
 #include <cuda_fp16.h>
 #include <c10/cuda/CUDAException.h>
 
+#ifndef CTLAB_RED_ADD
+#define CTLAB_RED_ADD
+// Fire-and-forget float add (PTX `red`).  `atomicAdd` with an unused result compiles to `red` with nvcc <= 12.4 but to `atom` with
+// nvcc 12.8, and ptxas then adds YIELDs to the loops around it: the fused SF forward projection ran 3.7x slower (2026-12-11).
+__device__ __forceinline__ void ctlab_red_add(float* p, float v)
+{
+    asm volatile("red.global.add.f32 [%0], %1;" :: "l"(p), "f"(v) : "memory");
+}
+#endif
+
 #define SF_THREADS 256
 #define VIEW_STRIDE 19
 
@@ -269,7 +279,7 @@ __global__ void sf_forward_kernel(
                 if (wv <= 0.f) continue;
                 int64_t pidx = off + (int64_t)iu * V.nv + iv;
                 if (has_valid && !valid[pidx]) continue;
-                atomicAdd(&sb[pidx], val * F.amp * wu * wv);
+                ctlab_red_add(&sb[pidx], val * F.amp * wu * wv);
             }
         }
     }
@@ -409,7 +419,7 @@ __global__ void sf_forward_csr_kernel(
     if (val == 0.f) return;
     float* sb = sino + (int64_t)bi * n_pix;
     const int64_t e0 = ptr[v], e1 = ptr[v + 1];
-    for (int64_t e = e0; e < e1; ++e) atomicAdd(&sb[idx[e]], val * wgt[e]);
+    for (int64_t e = e0; e < e1; ++e) ctlab_red_add(&sb[idx[e]], val * wgt[e]);
 }
 
 __global__ void sf_back_csr_kernel(
@@ -608,7 +618,7 @@ __global__ void sf_forward_col_kernel(
                 if (wv <= 0.f) continue;
                 int64_t pidx = off + (int64_t)iu * V.nv + iv;
                 if (has_valid && !valid[pidx]) continue;
-                atomicAdd(&sb[pidx], val * F.amp * wu * wv);
+                ctlab_red_add(&sb[pidx], val * F.amp * wu * wv);
             }
         }
     }
@@ -753,7 +763,7 @@ __global__ void sf_forward_col_fused_kernel(
                 float* sp = IL ? sb + pidx * batch : sb + pidx;
 #pragma unroll
                 for (int bi = 0; bi < MAXB; ++bi) {
-                    if (bi < batch && vals[bi] != 0.f) atomicAdd(IL ? &sp[bi] : &sp[(int64_t)bi * n_pix], vals[bi] * wgt);
+                    if (bi < batch && vals[bi] != 0.f) ctlab_red_add(IL ? &sp[bi] : &sp[(int64_t)bi * n_pix], vals[bi] * wgt);
                 }
             }
         }
@@ -823,7 +833,7 @@ __global__ void sf_back_col_fused_kernel(
         if (bi >= batch) break;
         bool ok; const int64_t idx = sf_batch_index(map, bi, c, k, ok);
         if (!ok) continue;
-        if (atomic_out) atomicAdd(&vol[idx], acc[bi]); else vol[idx] = acc[bi];
+        if (atomic_out) ctlab_red_add(&vol[idx], acc[bi]); else vol[idx] = acc[bi];
     }
 }
 

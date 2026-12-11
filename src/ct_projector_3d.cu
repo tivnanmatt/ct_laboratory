@@ -12,6 +12,16 @@
 #include <cmath>
 #include <cstdio>
 
+#ifndef CTLAB_RED_ADD
+#define CTLAB_RED_ADD
+// Fire-and-forget float add (PTX `red`).  `atomicAdd` with an unused result compiles to `red` with nvcc <= 12.4 but to `atom` with
+// nvcc 12.8, and ptxas then adds YIELDs to the loops around it: the fused SF forward projection ran 3.7x slower (2026-12-11).
+__device__ __forceinline__ void ctlab_red_add(float* p, float v)
+{
+    asm volatile("red.global.add.f32 [%0], %1;" :: "l"(p), "f"(v) : "memory");
+}
+#endif
+
 #define THREADS 1024
 
 // -----------------------------------------------
@@ -264,7 +274,7 @@ __global__ void back_project_3d_compressed_kernel(
                    + (size_t)i_i * n_y * n_z
                    + (size_t)j_i * n_z
                    + (size_t)k_i;
-        atomicAdd(&out_vol[idx], contrib);
+        ctlab_red_add(&out_vol[idx], contrib);
     }
 }
 
@@ -371,7 +381,7 @@ __global__ void back_project_3d_kernel(
                    + (size_t)i_i*n_y*n_z
                    + (size_t)j_i*n_z
                    + (size_t)k_i;
-        atomicAdd(&out_vol[idx], contrib);
+        ctlab_red_add(&out_vol[idx], contrib);
     }
 }
 
@@ -1002,7 +1012,7 @@ __global__ void ray_kernel_plane_sort(
         if constexpr(!BACKWARD){
             fp_accum += vol[v_idx]*seg_len;
         }else{
-            atomicAdd(&volO[v_idx], val*seg_len);
+            ctlab_red_add(&volO[v_idx], val*seg_len);
         }
     }
 

@@ -11,6 +11,16 @@
 #include <ATen/ATen.h>
 #include <cmath>
 
+#ifndef CTLAB_RED_ADD
+#define CTLAB_RED_ADD
+// Fire-and-forget float add (PTX `red`).  `atomicAdd` with an unused result compiles to `red` with nvcc <= 12.4 but to `atom` with
+// nvcc 12.8, and ptxas then adds YIELDs to the loops around it: the fused SF forward projection ran 3.7x slower (2026-12-11).
+__device__ __forceinline__ void ctlab_red_add(float* p, float v)
+{
+    asm volatile("red.global.add.f32 [%0], %1;" :: "l"(p), "f"(v) : "memory");
+}
+#endif
+
 // ────────────────────────────────────────────────────────────────
 // helper: (x,y) → (row,col) with pre-computed inverse matrix
 // layout: M_inv = [m11 m12 ; m21 m22] stored row-major
@@ -150,7 +160,7 @@ __global__ void back_project_2d_kernel(
 
         float contrib=s_val*seg_len;
         size_t idx=(size_t)b_idx*n_row*n_col + (size_t)ri*n_col + ci;
-        atomicAdd(&out_img[idx], contrib);
+        ctlab_red_add(&out_img[idx], contrib);
     }
 }
 
@@ -398,7 +408,7 @@ __global__ void back_project_2d_on_the_fly_kernel(
         {
             float seg = (t_hit - t_cur) * ray_len;
             size_t idx = (size_t)b_idx*n_row*n_col + (size_t)ri*n_col + ci;
-            atomicAdd(&img_out[idx], proj_val * seg);
+            ctlab_red_add(&img_out[idx], proj_val * seg);
         }
 
         t_cur = t_hit;
