@@ -258,7 +258,70 @@ forward/backprojection, uint16-compressed variants
 on-the-fly Siddon paths. Backprojection uses `atomicAdd` scatter;
 a `ray_kernel_plane_sort` helper sorts intersection parameters per ray.
 
-## Build and install
+## Version
+
+The package version lives in one place, `ct_laboratory/_version.py`, and follows semantic versioning:
+
+| bump | when |
+|---|---|
+| PATCH (0.2.0 → 0.2.1) | bug fix; no change to results or to the public interface |
+| MINOR (0.2.x → 0.3.0) | new feature or option; defaults and existing results unchanged |
+| MAJOR (0.x → 1.0) | a change that alters existing results or breaks an existing call |
+
+Bump it in the same commit as the change and add a line to `CHANGELOG.md`. At run time:
+
+```python
+import ct_laboratory
+ct_laboratory.__version__          # "0.2.0"
+ct_laboratory.version_info()       # {"version": "0.2.0", "commit": "abc1234", "dirty": False}  (commit only in a git checkout)
+```
+
+Record `version_info()` with any result you keep. `make version` prints the version; Docker images are tagged with it.
+
+## Install with Docker (recommended)
+
+The image in `docker/Dockerfile` contains CUDA 12.8, PyTorch 2.9.1, ct_laboratory with the CUDA projectors compiled for
+RTX 30/40/50-series, A100/H100/H200 and RTX PRO 6000 (`TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0"`), and the study
+dependencies (CT-CLIP code, MAISI code, MC-GPU when its source is present). ct_laboratory is installed in editable mode at
+`/opt/ct_laboratory`.
+
+Requirements on the host: an NVIDIA driver that supports CUDA 12.8, Docker, and the NVIDIA Container Toolkit
+(`docker run --gpus all ...` must work).
+
+**Build** (from the repository root):
+
+```bash
+make docker                      # -> tivnanmatt/ct-laboratory:<version>, e.g. :0.2.0
+# same as: docker build -f docker/Dockerfile --build-arg CTLAB_VERSION=0.2.0 -t tivnanmatt/ct-laboratory:0.2.0 .
+```
+
+To include MC-GPU (Monte Carlo scatter), put its fixed-ring source tree in `third_party/mcgpu/` before building
+(it is not part of this repository; see `ct_laboratory/physics/xray/scatter/monte_carlo/README.md`).
+
+**Use** (interactive shell with your data mounted):
+
+```bash
+docker run --rm -it --gpus all -v /data:/data tivnanmatt/ct-laboratory:0.2.0 bash
+python -c "import ct_laboratory; print(ct_laboratory.version_info())"
+```
+
+The default command runs the study pipeline (`ctlab pipeline run /app/configs/ctrate_staticct.yml`); give any other
+command after the image name to override it. Add `-u $(id -u):$(id -g) -e HOME=/tmp` if files written to mounted
+folders should belong to you rather than root. On RunPod the entrypoint starts sshd when `PUBLIC_KEY` is set.
+
+**Develop with your own checkout** (no image rebuild): mount the checkout over the installed copy and rebuild only the
+CUDA extension; only changed `.cu`/`.cpp` files recompile.
+
+```bash
+docker run --rm -it --gpus all -v $PWD:/opt/ct_laboratory -w /opt/ct_laboratory \
+    -e TORCH_CUDA_ARCH_LIST="8.9" tivnanmatt/ct-laboratory:0.2.0 \
+    bash -c "python setup.py build_ext --inplace && python python_examples/test_voxel_projector_3d.py"
+```
+
+Set `TORCH_CUDA_ARCH_LIST` to your GPU only (8.9 = RTX 40-series, 12.0 = RTX 50-series / PRO 6000, 9.0 = H100/H200)
+to shorten the build. The compiled `ct_laboratory/_C*.so` lands in your checkout and is ignored by git.
+
+## Build and install (without Docker)
 
 ```bash
 make build     # compile the CUDA extension (torch.utils.cpp_extension, ninja)
@@ -270,7 +333,7 @@ make clean     # remove build/, dist/, egg-info and pip-uninstall
 Requirements: PyTorch with CUDA, `nvcc` on PATH (the Makefile auto-detects
 `CUDA_HOME`), NumPy/Matplotlib for the examples, SciPy for the `eigsh`
 eigensolver, and spekpy only if `SpekpyXraySource` is used. `setup.py` builds
-the single `CUDAExtension` from the three files in `src/`.
+the single `CUDAExtension` from the four files in `src/` and reads the version from `ct_laboratory/_version.py`.
 
 ## Examples (`python_examples/`)
 

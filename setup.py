@@ -1,10 +1,14 @@
 # File: setup.py
 
+import re
 from setuptools import find_packages, setup
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 
+VERSION = re.search(r'__version__ = "([^"]+)"', open("ct_laboratory/_version.py").read()).group(1)
+
 setup(
     name="ct_laboratory",
+    version=VERSION,
     # include all areas (tomography, optimization, random_variable,
     # sparse_eigen_preconditioner, bayesian_estimation, physics.*)
     packages=find_packages(include=["ct_laboratory", "ct_laboratory.*"]),

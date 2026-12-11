@@ -5,6 +5,9 @@
 # /app/inputs   shared one-time files (preconditioner, model checkpoint, downloaded cases)  - `ctlab pipeline precompute` fills it
 # /app/outputs  results: <case>/metrics.json, <case>/<arm>/dicom, <case>/<arm>/sinogram.npy, summary/
 FROM pytorch/pytorch:2.9.1-cuda12.8-cudnn9-devel
+# ct_laboratory version (ct_laboratory/_version.py); `make docker` passes it and tags the image <image>:<version>
+ARG CTLAB_VERSION=unknown
+LABEL org.opencontainers.image.title="ct_laboratory" org.opencontainers.image.version="${CTLAB_VERSION}"
 ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential rsync openssh-client openssh-server && rm -rf /var/lib/apt/lists/*
 RUN pip install numpy scipy pandas pyyaml nibabel pydicom huggingface_hub lpips einops beartype ema_pytorch accelerate \
@@ -20,7 +23,7 @@ ENV MAISI_REPO=/opt/NV-Generate-CTMR
 # ct_laboratory: compile the CUDA projectors for RTX 30/40/50-class and RTX PRO 6000 (Blackwell) GPUs
 COPY . /opt/ct_laboratory
 ENV TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0;12.0"
-RUN cd /opt/ct_laboratory && pip install -e . && python -c "import ct_laboratory._C"
+RUN cd /opt/ct_laboratory && pip install -e . && python -c "import ct_laboratory._C, ct_laboratory as c; print('ct_laboratory', c.__version__)"
 # Monte Carlo scatter (ct_laboratory.physics.xray.scatter.monte_carlo): spectrum model, and MC-GPU (FDA, public domain) with the history-log patch.
 # The fixed-ring MC-GPU source is not in this repository: place it in third_party/mcgpu/ before building; without it the image builds as before.
 RUN apt-get update && apt-get install -y --no-install-recommends zlib1g-dev && rm -rf /var/lib/apt/lists/* && pip install spekpy

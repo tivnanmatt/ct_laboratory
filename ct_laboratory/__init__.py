@@ -21,6 +21,7 @@
 #   reconstruction      complete algorithms on tomography + sparse_eigen_preconditioner
 #                       (rolling-window multi-rotation PCG cascade)
 # ---------------------------------------------------------------------------
+from ._version import __version__, version_info
 from . import tomography
 from . import optimization
 from . import random_variable
