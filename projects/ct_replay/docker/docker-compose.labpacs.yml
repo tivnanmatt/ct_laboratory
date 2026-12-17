@@ -1,0 +1,15 @@
+# Test only: a stand-in for the lab's own PACS (a second Orthanc, AE title LABPACS) to receive simulated studies.
+services:
+  labpacs:
+    image: orthancteam/orthanc:25.1.1
+    ports: ["${LABPACS_PORT:-18142}:8042"]
+    environment:
+      ORTHANC__NAME: "Lab PACS (test)"
+      ORTHANC__DICOM_AET: LABPACS
+      ORTHANC__AUTHENTICATION_ENABLED: "false"
+      ORTHANC__REMOTE_ACCESS_ALLOWED: "true"
+      ORTHANC__DICOM_ALWAYS_ALLOW_STORE: "true"
+      ORTHANC__DICOM_ALWAYS_ALLOW_FIND: "true"
+      ORTHANC__DICOM_ALWAYS_ALLOW_ECHO: "true"
+      ORTHANC__DICOM_CHECK_CALLED_AET: "false"
+      DICOM_WEB_PLUGIN_ENABLED: "true"

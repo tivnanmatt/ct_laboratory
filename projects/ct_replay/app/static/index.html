@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Static CT Simulator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sim-banner">SIMULATED SCANNER · REPLAY OF PRECOMPUTED VIRTUAL CT STUDIES · NOT FOR CLINICAL USE</div>
+<header>
+  <div class="brand"><div class="ring"></div><div>Static CT Simulator<small>multi-source stationary ring</small></div></div>
+  <nav id="nav">
+    <button data-view="gallery" class="on">Patients</button>
+    <button data-view="scan">Scan</button>
+    <button data-view="compare">Compare</button>
+    <button data-view="send">Send queue</button>
+    <button data-view="settings">PACS &amp; settings</button>
+  </nav>
+  <div class="status">
+    <span class="pill" id="st-orthanc"><span class="dot"></span>Image store</span>
+    <span class="pill" id="st-dest"><span class="dot"></span>No PACS set</span>
+    <button class="pill" id="kiosk-btn" title="Full screen, idle loop">Kiosk</button>
+  </div>
+</header>
+
+<main>
+  <!-- GALLERY -->
+  <section id="v-gallery">
+    <h1>Patients</h1>
+    <div class="sub" id="g-sub">Loading library…</div>
+    <div class="filters" id="g-filters">
+      <button class="chip on" data-f="all">All</button>
+      <button class="chip" data-f="case">Case studies</button>
+      <button class="chip" data-f="full">Full simulation chain</button>
+      <button class="chip" data-f="lc">Lung cancer</button>
+      <select id="g-finding"><option value="">Any finding</option></select>
+      <input id="g-search" placeholder="Search ID or finding" style="min-width:220px">
+    </div>
+    <div class="grid" id="g-grid"></div>
+  </section>
+
+  <!-- PATIENT -->
+  <section id="v-patient" class="hidden">
+    <div class="toolbar"><button class="btn" data-go="gallery">← Patients</button><h1 id="p-title" style="margin:0 0 0 8px"></h1></div>
+    <div class="sub" id="p-sub"></div>
+    <div class="patient">
+      <div>
+        <div class="viewer" id="p-viewer"><img id="p-img" alt=""><div class="ov" id="p-ov"></div><div class="ov r" id="p-ovr"></div></div>
+        <div class="toolbar">
+          <div class="seg" id="p-win"><button data-w="lung" class="on">Lung</button><button data-w="soft">Soft tissue</button></div>
+          <select id="p-arm"></select>
+          <input type="range" id="p-slice" min="0" max="0" style="flex:1;min-width:200px">
+        </div>
+        <div class="toolbar">
+          <button class="btn primary big" id="p-scan">▶ Scan this patient</button>
+          <button class="btn" id="p-compare">Compare protocols</button>
+          <a class="btn" id="p-ohif" target="_blank">Open in viewer ↗</a>
+          <button class="btn" id="p-send">Send to PACS…</button>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="panel"><h3>Patient</h3><div class="kv" id="p-kv"></div></div>
+        <div class="panel"><h3>AI reading of the simulated scan</h3><div class="sub" style="margin:0 0 8px;font-size:12.5px" id="p-ai-sub"></div><div class="bars" id="p-ai"></div></div>
+        <div class="panel"><h3>Radiology report of the original scan</h3><div class="report" id="p-report"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCAN -->
+  <section id="v-scan" class="hidden">
+    <div class="scan-top">
+      <div><h1 id="s-title">Scan</h1><div class="sub" id="s-sub" style="margin:0">Choose a patient on the Patients page</div></div>
+      <label>Sources<select id="s-n"></select></label>
+      <label>Exposure<select id="s-mas"></select></label>
+      <label>Speed<select id="s-speed"><option value="0.25">¼× slow motion</option><option value="0.5">½×</option><option value="1" selected>1× real time</option><option value="2">2×</option><option value="4">4×</option></select></label>
+      <label>Send to PACS<select id="s-autosend"><option value="1">when the scan ends</option><option value="0">no</option></select></label>
+      <button class="btn primary big" id="s-go">▶ Start scan</button>
+      <button class="btn" id="s-stop">■ Stop</button>
+    </div>
+    <div class="scan-grid">
+      <div class="panel"><span class="phase" id="s-phase1">Ready</span><h3>Gantry · sources firing</h3><canvas id="c-ring" width="900" height="900"></canvas></div>
+      <div class="panel"><span class="phase" id="s-phase2"></span><h3>Detector signal · this rotation</h3><canvas id="c-sino" width="900" height="560"></canvas><canvas id="c-prof" width="900" height="300" style="margin-top:10px"></canvas></div>
+      <div class="panel"><span class="phase" id="s-phase3"></span><h3>Reconstruction</h3>
+        <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:10px"><canvas id="c-ax" width="512" height="428"></canvas><canvas id="c-cor" width="512" height="456"></canvas></div></div>
+      <div class="panel"><span class="phase" id="s-phase4"></span><h3>Dose · AI reading</h3>
+        <div class="meters"><div class="meter"><div class="l">CTDIvol</div><div class="v" id="m-ctdi">0.00 <span class="u">mGy</span></div></div><div class="meter"><div class="l">DLP</div><div class="v" id="m-dlp">0 <span class="u">mGy·cm</span></div></div><div class="meter"><div class="l">Effective dose</div><div class="v" id="m-e">0.00 <span class="u">mSv</span></div></div></div>
+        <div class="kv" style="margin-bottom:10px"><div>Rotation</div><div id="m-rot">–</div><div>Table</div><div id="m-table">–</div><div>Elapsed</div><div id="m-time">–</div></div>
+        <div class="progress"><div id="m-prog"></div></div>
+        <div class="bars" id="s-ai" style="margin-top:14px"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMPARE -->
+  <section id="v-compare" class="hidden">
+    <div class="toolbar"><h1 style="margin:0">Compare protocols</h1><span class="sub" id="c-sub" style="margin:0 0 0 12px"></span></div>
+    <div class="toolbar"><div class="seg" id="c-win"><button data-w="lung" class="on">Lung</button><button data-w="soft">Soft tissue</button></div>
+      <input type="range" id="c-slice" min="0" max="0" style="flex:1"><a class="btn" id="c-ohif" target="_blank">Reconstruction methods in viewer ↗</a><a class="btn" id="c-ohif2" target="_blank">All protocols in viewer ↗</a></div>
+    <div class="cmp" id="c-grid"></div>
+  </section>
+
+  <!-- SEND -->
+  <section id="v-send" class="hidden">
+    <h1>Send queue</h1><div class="sub">DICOM transfers to your PACS. The images come from this simulator's own image store.</div>
+    <div class="panel" style="margin-bottom:18px"><h3>Transfers</h3><table><thead><tr><th>Patient</th><th>Series</th><th>Destination</th><th>Progress</th><th>State</th><th></th></tr></thead><tbody id="q-body"></tbody></table></div>
+    <div class="panel" style="margin-bottom:18px"><h3>Check what arrived</h3><div class="toolbar"><select id="v-pat"></select><select id="v-dest"></select><button class="btn" id="v-go">Query destination</button></div><div id="v-out"></div></div>
+    <div class="panel"><div class="toolbar"><h3 style="margin:0">History</h3><a class="btn" href="/api/history.csv" style="margin-left:auto">Export CSV</a></div><table><thead><tr><th>Time</th><th>Patient</th><th>Series</th><th>Destination</th><th>Trigger</th></tr></thead><tbody id="h-body"></tbody></table></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="v-settings" class="hidden">
+    <h1>PACS &amp; settings</h1><div class="sub">Where simulated studies are sent. The simulator's own image store does the DICOM networking.</div>
+    <div class="panel" style="margin-bottom:18px"><h3>Destinations</h3><table><thead><tr><th>Name</th><th>Protocol</th><th>Address</th><th>Send after each scan</th><th>Test</th><th></th></tr></thead><tbody id="d-body"></tbody></table></div>
+    <div class="panel" style="margin-bottom:18px"><h3 id="d-form-title">Add destination</h3>
+      <div class="form" id="d-form">
+        <label>Name</label><input name="name" placeholder="e.g. lab-orthanc">
+        <label>Protocol</label><select name="protocol"><option value="dicom">DICOM (C-STORE)</option><option value="dicomweb">DICOMweb (STOW-RS)</option></select>
+        <label class="p-dicom">Remote AE title</label><input class="p-dicom" name="ae_title" placeholder="ORTHANC">
+        <label class="p-dicom">Host</label><input class="p-dicom" name="host" placeholder="192.168.1.20">
+        <label class="p-dicom">Port</label><input class="p-dicom" name="port" placeholder="4242">
+        <label class="p-web hidden">URL</label><input class="p-web hidden" name="url" placeholder="http://pacs:8042/dicom-web/">
+        <label class="p-web hidden">Username</label><input class="p-web hidden" name="username">
+        <label class="p-web hidden">Password</label><input class="p-web hidden" name="password" type="password">
+        <label>Send after each scan</label><select name="auto_send"><option value="true">yes</option><option value="false">no</option></select>
+        <span></span><div style="display:flex;gap:8px"><button class="btn primary" id="d-save">Save</button><button class="btn" id="d-clear">Clear</button></div>
+      </div>
+      <p class="sub" style="margin-top:14px;font-size:13px">On the PACS side, add this simulator as a known modality: AE title <b id="d-ourae">CTSIM</b>, this computer's address, port <b>4242</b>.</p>
+    </div>
+    <div class="panel" style="margin-bottom:18px"><h3>Scan timing</h3><div class="form">
+      <label>Rotation (s)</label><input id="t-rot" type="number" step="0.05">
+      <label>Table step (s)</label><input id="t-step" type="number" step="0.05">
+      <span></span><button class="btn" id="t-save" style="justify-self:start">Save timing</button></div>
+      <p class="sub" style="font-size:13px;margin-top:10px">Real scanner: 200 sources × 1 ms pulses = 0.2 s per rotation, then the table steps 9 mm.</p></div>
+    <div class="panel"><h3>Image store</h3><div class="kv" id="o-kv"></div><div class="toolbar"><button class="btn" id="o-import">Re-scan library</button><a class="btn" id="o-link" target="_blank">Open image store ↗</a></div></div>
+  </section>
+</main>
+
+<div class="attract hidden" id="attract"><h1>Static CT</h1><p>A stationary multi-source CT scanner, simulated</p><p id="attract-case" style="font-size:18px"></p><div class="touch">Touch to explore</div></div>
+<div class="toast hidden" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
